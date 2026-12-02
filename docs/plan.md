@@ -164,7 +164,7 @@ The contract the Shortcut and the CLI share, as `multipart/form-data`:
 |---|---|
 | A URL (with or without text) | `url`, plus `text` when the app shared a caption |
 | Text only | `text`. If it contains exactly one URL, the server treats it as that URL, with the rest as `text` |
-| A file (PDF, image) | `file`, plus `name`. **From slice 8**; until then the Shortcut accepts URLs and text only |
+| A file (PDF, image) | `file`, plus `name`. **From slice 9**; until then the Shortcut accepts URLs and text only |
 | Any of them | `priority` (`today`, `week`, `someday`, or empty), plus the `Idempotency-Key` header |
 
 - **Setup:** when the token is issued, the page shows the household's stash URL and the token as one QR code and
@@ -246,7 +246,7 @@ Everything enrichment stores counts against the member's quota (see "Quota"), by
   - Paywalled pages keep whatever their metadata says.
 - **If the URL turns out to be a PDF** (by the response's bytes, after redirects), the item stays `kind: link`, so
   URL dedup still works. The PDF is attached to it as the reader's document, and its text is extracted as for
-  files (from slice 8).
+  files (from slice 9).
 - **Keep a readable snapshot** using Mozilla Readability on the fetched HTML. It is stored with the item so that
   reading still works after the page changes, moves or disappears. The snapshot is **sanitized** on the server
   with DOMPurify, using an allow-list: text structure, lists, tables, code, quotes, and `img` only for the cached
@@ -344,12 +344,23 @@ With no visible categories, the `category` question is left out and the request 
 values are stable ids (`cat_7`, `week`), never display names, so renaming a category doesn't change what the model
 is choosing between. Each question has fixed `instructions`, kept in one file.
 
+Category names and descriptions are written by members, and they travel in `questions`, outside `input_json`. So
+they go through the same sanitizer: at most 40 characters for a name and 200 for a description, with the URL
+rule applied. The payload limit (below) is measured on the **whole serialized request body**, questions
+included, and the tests check the serialized request.
+
 The `input` is one user message whose content is a single `{"type": "input_json", "data": {...}}` part, built by
 the one payload builder described under "Privacy". Fixtures of a four-question and a three-question request, and
 of mixed responses, live in `test/fixtures/decisions/`. Both providers are tested against them.
 
-**Reading the answers.** Each answer is checked against the request: its `name` was asked, its `type` matches,
-its `choice` is one of that question's values, and its probabilities are in [0, 1] and sum to about 1.
+**Reading the answers.** Each answer is checked against the request:
+
+- there is **at most one answer per question** `name`, and only for names that were asked. A duplicate drops
+  both;
+- its `type` matches the question's;
+- a `choice` is one of that question's values, and `probabilities` holds each requested value exactly once, with
+  nothing else. Each probability is in [0, 1], and together they sum to 1 ± 0.01;
+- `confidence` and a predicate's `probability` are finite numbers in [0, 1].
 
 - An answer that fails a check, or is a `refusal`, is dropped **on its own**: a refused `priority` can come with a
   usable `category`.
@@ -360,12 +371,14 @@ its `choice` is one of that question's values, and its probabilities are in [0, 
 **The acceptance rule** is set from data, not assumed. **Every provider and model starts suggestion-only:**
 nothing is auto-applied until it has passed on the hand-labeled evaluation set (see "Phase 0"). Passing means at
 least 90% accuracy among the items it would auto-apply, while auto-applying at least 60% of them, at a chosen
-`confidence` threshold (`STASH_ACCEPT_CONFIDENCE`). Changing `DECISIONS_MODEL` or the provider puts it back to
-suggestion-only. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
+`confidence` threshold. The approval is recorded as one triple: provider, model and threshold. Auto-apply runs only
+while the configuration matches that triple **exactly**. Changing any of the three, the threshold included, puts it
+back to suggestion-only until the new triple is evaluated. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
 
 For every answer, MyStash records the provider, the model, the full probabilities, the confidence and whether it
 was auto-applied. An item's final category counts as a **label** only if you touched it: you corrected it,
-accepted it, or opened the item and left the category as it was. An answer that nobody looked at isn't evidence,
+accepted it, or confirmed it with the "Looks right" check on the item. Opening an item says nothing about its
+category, so it doesn't count. An answer that nobody looked at isn't evidence,
 so silence never counts as agreement. A small report shows, from those labels, accuracy among auto-applied items
 and the share auto-applied.
 
@@ -499,7 +512,10 @@ Four bands, used for color and for grouping on phones. Ranges include their lowe
 
 - From the curve alone, an item becomes Adrift at `t = 2H + H·log₂5` after its epoch: 4.3 days for today, 30 days
   for week, 130 days for someday.
-- A passed deadline makes it Adrift at the deadline, if that is earlier.
+- **While an upcoming deadline's floor applies** (the 48 h before it), the item isn't Adrift and has no
+  `adriftSince`, so it can't be in a review while it's Hot.
+- **Once the deadline passes,** an unpinned item starts a **new** stretch at the deadline. An older crossing of
+  the curve, from before the floor interrupted it, never counts.
 - A pin means it isn't Adrift at all.
 - After an edit (pin removed, deadline changed), the stretch is recomputed from the new fields as if they had
   always held.
@@ -576,12 +592,22 @@ then a worker makes it so:
 
 - The item holds `reminder: {gen, want, time, state}`, where `want` is `on` or `off`. Turning Nag me on increments
   `gen`. Every change is committed **before** any call to Remind Me.
-- Each reminder is named by `ref = <itemId>:<gen>`. A new generation is a new reminder. Re-nagging after a restore
+- Each reminder is named by `ref = <namespace>:<itemId>:<gen>`. `namespace` is a random id stored in the member's
+  state and replaced after every restore (below), so a restored, older `gen` can never reuse a ref that Remind Me
+  has already used or tombstoned. A new generation is a new reminder. Re-nagging after a restore
   or a change of time cancels the old generation and creates the new one.
 - The worker reconciles each item's generations in order: it cancels every old generation that isn't confirmed
   cancelled, then creates the current one if `want` is `on`.
 - **Cancels outlive items.** A pending cancel is kept in a member-level `pendingCancels` list, which is not
   part of the item. So purging the item can't drop it. It is removed only once Remind Me confirms.
+- **After a restore,** MyStash's records are older than Remind Me's. Remind Me may hold reminders MyStash no
+  longer knows about, or tombstones for refs MyStash would reuse. So, before any create:
+  1. MyStash replaces the member's `namespace` and records "reconcile owed", in one commit.
+  2. It lists every active reminder Remind Me holds for MyStash and that member.
+  3. It cancels each one that isn't the current generation of an item that still wants a nag in the new
+     namespace. That is all of them, since the namespace is new.
+  4. It then creates the wanted reminders afresh, under the new namespace.
+  Creates stay paused until step 3 is confirmed, and the "reconcile owed" mark survives a crash.
 
 Remind Me has no API for other apps today, so this plan **extends Remind Me** (decided) with a small one:
 
@@ -591,6 +617,8 @@ Remind Me has no API for other apps today, so this plan **extends Remind Me** (d
   created, counts as success **and leaves a tombstone**. A later create with a tombstoned `ref` is refused as
   `gone`. So a create that arrives after its own cancel (a slow network, a retry) can never bring the nag back;
 - the pair `(app, ref)` is unique, so a retried create returns the existing reminder instead of a second one;
+- `GET /api/external/reminders?app=&member=`: the app's active reminders for one member, used to reconcile after
+  a restore;
 - Remind Me shows these reminders like any other, marked "from MyStash", and the member can edit or delete them
   there. A delete by the member counts as cancelled for MyStash too.
 
@@ -778,7 +806,10 @@ ever becomes slow, the fix is a journal plus periodic compaction, as Home Watch 
 ### Quota
 
 Each member has a quota: 2 GB by default, configurable, and shown on Settings. It counts every blob the member's
-items refer to, whether active or in the Locker: files, snapshots and cached images. An upload **reserves** its
+items refer to, whether active or in the Locker: files, snapshots and cached images. Before reserving anything, an
+intake looks up its `Idempotency-Key` in the member chain. A capture that was already committed gets its receipt
+again, even when the stash is now full. The final check inside the commit stays, for retries that arrive at the
+same time. Then an upload **reserves** its
 declared size in the member's chain before streaming, and the stream is cut off if it goes past that size.
 Enrichment counts the actual bytes it writes. A reservation is released when the commit succeeds or the upload
 fails. A blob shared by two items counts once.
@@ -790,25 +821,38 @@ during the read, `tar` fails and Home Base writes no completion marker, so that 
 therefore uses **Home Watch's published-snapshot design** (homeWatch `docs/plan-phase-1.md`, "Backups") as it
 stands:
 
-- **The app never writes `history/` in place.** It writes an intent record, builds `live/.staging-<id>/` outside
-  `history/`, `fsync`s it, renames it to `history/snap-<id>` in one step, records the id and the directory's
-  fingerprint (inode and ctime) in `publish.json`, and then removes snapshots older than the previous one.
+- **The app never writes `history/` in place.** It builds `live/.staging-<id>/` outside `history/` and `fsync`s
+  it. It then writes an intent record naming the id **and the staging directory's identity**, and `fsync`s that.
+  Then it renames the directory to `history/snap-<id>` in one step, records the id and identity in
+  `publish.json`, and removes snapshots older than the previous one.
+- **A directory's identity** is its device, inode and birth time. A rename within the filesystem keeps all three,
+  and a permissions or ownership repair changes none of them. Re-extracting from a backup always changes them.
+  Where the filesystem has no birth time, the identity is device and inode, plus a random id file inside the
+  directory, whose own inode is compared too. The ctime used by Home Watch is not used: a `chmod` changes it.
 - **Each member is copied inside that member's chain:** its `stash.json` as of one commit, plus hard links to the
   blobs it refers to. A purge can't run in between, so a snapshot never names a blob it lacks. Before the rename,
   a manifest lists every member and blob, and `COMPLETE` is written last.
 - **When:** 15 minutes after the first change since the last publish, then hourly. Token replacement and any
   change to the members' settings publish at once. Publishing rarely keeps collisions with `tar` rare. A backup
   that does collide fails cleanly, and the next one succeeds.
-- **A restore is detected the way Home Watch does it,** by the fingerprint, not by comparing ages. Home Base's
-  restore re-creates `history/`, so every snapshot directory gets a new ctime. An ordinary restart finds the
-  fingerprint it recorded and keeps `live/` as it is, including captures newer than the last backup. A test
-  proves both.
+- **A restore is detected by identity,** not by comparing ages. At startup, the newest valid snapshot in
+  `history/` is one of three cases:
+  - its name and identity match `publish.json`: nothing happened;
+  - it is the snapshot named by an unfinished intent, **and** its identity matches the identity in that intent:
+    the app's own publish was interrupted. Finish recording it;
+  - anything else, including a snapshot with the intended name but a different identity, which is a restore of
+    that same snapshot: treat it as a restore.
+  An ordinary restart therefore keeps `live/` as it is, including captures newer than the last backup. Tests
+  cover four cases: a plain restart, an interrupted publish, a restore of the intended snapshot, and a `chmod` of
+  `history/`.
 - **After a restore,** the newest valid snapshot replaces `live/`. Captures made after it are lost: the one honest
   limit, which the page states. Two things are deliberately **not** trusted from the old snapshot:
   - **Stash tokens:** every token is marked "replace before use", so a token replaced after the backup can't come
     back to life.
   - **Model sorting** is paused until the operator confirms on Settings, because Home Base restores the env file
     too.
+  - **Nag me:** every member's reminders are reconciled with Remind Me before any new one is created (see "Nag
+    me").
 - **Before the household uses it:** one backup and one restore on Home Base's real path, during the operator's
   trial (see "Build slices").
 
@@ -1017,3 +1061,16 @@ are settled by the plan's recommendations. Any of them can be revisited, and non
     - links moved out of the snapshot into the Reader's chrome; `view` and `download` routes; inline PDFs need
       the own hostname;
     - the mock-up as deliverable 0; a URL-and-text Shortcut first; PDFs in slice 9; fetched PDFs stay links.
+- **Codex round 3** (2026-12-02): 2 high, 4 medium and 1 low finding, all folded in.
+  - **High:**
+    - restore detection by directory identity (device, inode, birth time), recorded in the intent **before** the
+      rename, so neither an interrupted publish nor a `chmod` can be mistaken;
+    - Nag me after a restore: a fresh ref namespace, and a reconcile against Remind Me's list before any create.
+  - **Medium:**
+    - look up the idempotency key before reserving quota;
+    - category names and descriptions capped and sanitized, with the limit measured on the whole request;
+    - no `adriftSince` while a deadline's floor applies, and a new stretch starts when the deadline passes;
+    - one answer per question, and distributions keyed exactly to the requested choices;
+    - approval bound to the provider, model and threshold together, and only explicit confirmations count as
+      labels.
+  - **Low:** slice numbers for PDFs.
