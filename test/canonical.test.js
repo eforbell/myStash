@@ -91,3 +91,18 @@ test('single-quoted URLs end at their closing quote', () => {
   assert.deepEqual(urlsInText("‘https://example.com/?q=can't’ and 'https://example.com/c'.").map((u) => u.match),
     ["https://example.com/?q=can't", 'https://example.com/c']);
 });
+
+test("quotes inside a quoted URL's own brackets don't end it", () => {
+  const url = "https://example.com/Products?$filter=Name%20in%20('Milk','Cheese')";
+  assert.deepEqual(urlsInText(`'${url}'`).map((u) => u.match), [url]);
+  assert.deepEqual(urlsInText(`see '${url}', then 'https://example.com/b'`).map((u) => u.match), [url, 'https://example.com/b']);
+});
+
+test('a long list of quoted URLs is read in linear time', () => {
+  const list = Array.from({ length: 4000 }, (_, i) => `'https://example.com/${i}'`).join(',');
+  const started = process.hrtime.bigint();
+  const found = urlsInText(list);
+  assert.equal(found.length, 4000);
+  assert.equal(found[3999].match, 'https://example.com/3999');
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 100, '4,000 quoted URLs in under 100 ms');
+});
