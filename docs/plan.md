@@ -371,9 +371,11 @@ of mixed responses, live in `test/fixtures/decisions/`. Both providers are teste
 **The acceptance rule** is set from data, not assumed. **Every provider and model starts suggestion-only:**
 nothing is auto-applied until it has passed on the hand-labeled evaluation set (see "Phase 0"). Passing means at
 least 90% accuracy among the items it would auto-apply, while auto-applying at least 60% of them, at a chosen
-`confidence` threshold. The approval is recorded as one triple: provider, model and threshold. Auto-apply runs only
-while the configuration matches that triple **exactly**. Changing any of the three, the threshold included, puts it
-back to suggestion-only until the new triple is evaluated. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
+`confidence` threshold. The approval records exactly what was evaluated: the provider, the exact
+`DECISIONS_BASE_URL`, the model, the model revision when the server reports one (homeDecide does), and the
+threshold. Auto-apply runs only while the configuration matches all of them. Each answer's own provenance (the
+`model` it reports) must match too. Changing any of them, the endpoint or the threshold included, puts it back to
+suggestion-only until the new setup is evaluated. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
 
 For every answer, MyStash records the provider, the model, the full probabilities, the confidence and whether it
 was auto-applied. An item's final category counts as a **label** only if you touched it: you corrected it,
@@ -402,6 +404,14 @@ request. Each field has its own cap, and the whole payload is capped at 4,000 ch
 | URL, as `scheme://host/path` | 300 |
 | Your five most recent corrections, as title plus the category picked | 5 × 120 |
 
+- **When the whole request would be over 4,000 characters**, the required structure always stays: question names
+  and types, choice ids, and the fixed instructions. Optional text is trimmed in this fixed order until it fits:
+  1. the corrections;
+  2. the excerpt, down to 500 characters;
+  3. category descriptions, down to 80 characters each, then dropped;
+  4. the description;
+  5. the shared text.
+  If the required structure alone is over the limit, the item isn't classified and gets no suggestion.
 - **One URL rule everywhere.** The query and fragment are dropped from the URL field **and from any URL found in
   another field's text**. They add nothing to sorting and can carry signatures or tokens.
 - **The opt-in is checked when each request is sent,** not when work is queued. So turning the provider off
@@ -510,7 +520,9 @@ Four bands, used for color and for grouping on phones. Ranges include their lowe
 **`adriftSince`** is the start of the current unbroken Adrift stretch. It is computed, not stored, from the item's
 **current** fields, so it doesn't depend on when anyone looked:
 
-- From the curve alone, an item becomes Adrift at `t = 2H + H·log₂5` after its epoch: 4.3 days for today, 30 days
+- From the curve alone, heat is exactly 0.2 (still Cooling) at `t = 2H + H·log₂5` after its epoch, and Adrift
+  just after. That crossing is when the stretch starts, but `adriftSince` exists only once heat is strictly below
+  0.2: 4.3 days for today, 30 days
   for week, 130 days for someday.
 - **While an upcoming deadline's floor applies** (the 48 h before it), the item isn't Adrift and has no
   `adriftSince`, so it can't be in a review while it's Hot.
@@ -592,22 +604,25 @@ then a worker makes it so:
 
 - The item holds `reminder: {gen, want, time, state}`, where `want` is `on` or `off`. Turning Nag me on increments
   `gen`. Every change is committed **before** any call to Remind Me.
-- Each reminder is named by `ref = <namespace>:<itemId>:<gen>`. `namespace` is a random id stored in the member's
-  state and replaced after every restore (below), so a restored, older `gen` can never reuse a ref that Remind Me
-  has already used or tombstoned. A new generation is a new reminder. Re-nagging after a restore
+- Each reminder is named by `ref = <namespace>:<memberId>:<itemId>:<gen>`. `namespace` is one random id for the
+  whole of MyStash, kept in `live/app.json` and replaced after every restore (below). So a restored, older `gen` can
+  never reuse a ref that Remind Me has already used or tombstoned. A new generation is a new reminder. Re-nagging after a restore
   or a change of time cancels the old generation and creates the new one.
 - The worker reconciles each item's generations in order: it cancels every old generation that isn't confirmed
   cancelled, then creates the current one if `want` is `on`.
 - **Cancels outlive items.** A pending cancel is kept in a member-level `pendingCancels` list, which is not
   part of the item. So purging the item can't drop it. It is removed only once Remind Me confirms.
 - **After a restore,** MyStash's records are older than Remind Me's. Remind Me may hold reminders MyStash no
-  longer knows about, or tombstones for refs MyStash would reuse. So, before any create:
-  1. MyStash replaces the member's `namespace` and records "reconcile owed", in one commit.
-  2. It lists every active reminder Remind Me holds for MyStash and that member.
-  3. It cancels each one that isn't the current generation of an item that still wants a nag in the new
-     namespace. That is all of them, since the namespace is new.
-  4. It then creates the wanted reminders afresh, under the new namespace.
-  Creates stay paused until step 3 is confirmed, and the "reconcile owed" mark survives a crash.
+  longer knows about, including some for members missing from the restored copy. So, before any create:
+  1. MyStash writes a new `namespace` and "reset owed" to `live/app.json`, durably.
+  2. It calls Remind Me's **reset** (below), which in **one transaction** does two things. It makes the new
+     namespace the only one Remind Me accepts from MyStash. And it cancels, with tombstones, every active MyStash
+     reminder for **every** member. A create from before the reset that commits afterwards is refused, because its
+     ref is in the old namespace. So no stale reminder can slip in after the sweep.
+  3. Once the reset is confirmed, MyStash clears "reset owed" and creates the wanted reminders afresh, under the
+     new namespace.
+  Creates stay paused while "reset owed" is set, and that mark survives a crash. The reset is idempotent, so
+  repeating it with the same namespace is harmless.
 
 Remind Me has no API for other apps today, so this plan **extends Remind Me** (decided) with a small one:
 
@@ -617,8 +632,9 @@ Remind Me has no API for other apps today, so this plan **extends Remind Me** (d
   created, counts as success **and leaves a tombstone**. A later create with a tombstoned `ref` is refused as
   `gone`. So a create that arrives after its own cancel (a slow network, a retry) can never bring the nag back;
 - the pair `(app, ref)` is unique, so a retried create returns the existing reminder instead of a second one;
-- `GET /api/external/reminders?app=&member=`: the app's active reminders for one member, used to reconcile after
-  a restore;
+- `POST /api/external/reset {app, namespace}`: in one transaction, accept only `namespace` from that app from
+  now on, and cancel every active reminder from that app, for every member, leaving tombstones. A create is
+  checked against the accepted namespace when it commits;
 - Remind Me shows these reminders like any other, marked "from MyStash", and the member can edit or delete them
   there. A delete by the member counts as cancelled for MyStash too.
 
@@ -806,11 +822,14 @@ ever becomes slow, the fix is a journal plus periodic compaction, as Home Watch 
 ### Quota
 
 Each member has a quota: 2 GB by default, configurable, and shown on Settings. It counts every blob the member's
-items refer to, whether active or in the Locker: files, snapshots and cached images. Before reserving anything, an
-intake looks up its `Idempotency-Key` in the member chain. A capture that was already committed gets its receipt
-again, even when the stash is now full. The final check inside the commit stays, for retries that arrive at the
-same time. Then an upload **reserves** its
-declared size in the member's chain before streaming, and the stream is cut off if it goes past that size.
+items refer to, whether active or in the Locker: files, snapshots and cached images. The key lookup and the reservation are **one step** in the member chain:
+
+- a capture whose key is already committed gets its receipt again, even when the stash is now full;
+- a capture whose key is **in flight** (being uploaded by an earlier request) waits for that request and shares
+  its result, through an in-memory map from key to pending result;
+- otherwise the upload **reserves** its declared size, in the same step.
+
+The check inside the final commit stays as the last guard. An upload reserves its declared size before streaming, and the stream is cut off if it goes past that size.
 Enrichment counts the actual bytes it writes. A reservation is released when the commit succeeds or the upload
 fails. A blob shared by two items counts once.
 
@@ -821,14 +840,19 @@ during the read, `tar` fails and Home Base writes no completion marker, so that 
 therefore uses **Home Watch's published-snapshot design** (homeWatch `docs/plan-phase-1.md`, "Backups") as it
 stands:
 
-- **The app never writes `history/` in place.** It builds `live/.staging-<id>/` outside `history/` and `fsync`s
-  it. It then writes an intent record naming the id **and the staging directory's identity**, and `fsync`s that.
-  Then it renames the directory to `history/snap-<id>` in one step, records the id and identity in
-  `publish.json`, and removes snapshots older than the previous one.
-- **A directory's identity** is its device, inode and birth time. A rename within the filesystem keeps all three,
-  and a permissions or ownership repair changes none of them. Re-extracting from a backup always changes them.
-  Where the filesystem has no birth time, the identity is device and inode, plus a random id file inside the
-  directory, whose own inode is compared too. The ctime used by Home Watch is not used: a `chmod` changes it.
+- **The app never writes `history/` in place.** A publish goes in this order:
+  1. Build `live/.staging-<id>/` outside `history/`, including a marker file `IDENTITY`, and `fsync` it.
+  2. Hard-link that marker to `live/markers/<id>`.
+  3. Write an intent record naming the id and the marker's device and inode. `fsync` the record **and its
+     directory**, so the intent can't vanish in a power loss.
+  4. Rename the staging directory to `history/snap-<id>` in one step, and `fsync` `history/`.
+  5. Record the id and identity in `publish.json`, durably.
+  6. Remove snapshots older than the previous one, along with their links in `live/markers/`.
+- **A snapshot's identity** is the device and inode of its `IDENTITY` marker. A rename keeps the inode, and a
+  permissions or ownership repair doesn't change it. The hard link in `live/markers/` keeps the inode in use, so
+  the filesystem can never hand that number to another file while it is tracked. Re-extracting from a backup
+  always creates a new file, and therefore a new inode: the archive holds `history/` only, never `live/markers/`.
+  This works on any filesystem. The ctime used by Home Watch is not used, because a `chmod` changes it.
 - **Each member is copied inside that member's chain:** its `stash.json` as of one commit, plus hard links to the
   blobs it refers to. A purge can't run in between, so a snapshot never names a blob it lacks. Before the rename,
   a manifest lists every member and blob, and `COMPLETE` is written last.
@@ -843,16 +867,15 @@ stands:
   - anything else, including a snapshot with the intended name but a different identity, which is a restore of
     that same snapshot: treat it as a restore.
   An ordinary restart therefore keeps `live/` as it is, including captures newer than the last backup. Tests
-  cover four cases: a plain restart, an interrupted publish, a restore of the intended snapshot, and a `chmod` of
-  `history/`.
+  cover five cases: a plain restart, a publish interrupted before and after the rename, a restore of the intended
+  snapshot, and a `chmod` of `history/`.
 - **After a restore,** the newest valid snapshot replaces `live/`. Captures made after it are lost: the one honest
   limit, which the page states. Two things are deliberately **not** trusted from the old snapshot:
   - **Stash tokens:** every token is marked "replace before use", so a token replaced after the backup can't come
     back to life.
   - **Model sorting** is paused until the operator confirms on Settings, because Home Base restores the env file
     too.
-  - **Nag me:** every member's reminders are reconciled with Remind Me before any new one is created (see "Nag
-    me").
+  - **Nag me:** the reset with Remind Me runs before any new reminder is created (see "Nag me").
 - **Before the household uses it:** one backup and one restore on Home Base's real path, during the operator's
   trial (see "Build slices").
 
@@ -1074,3 +1097,15 @@ are settled by the plan's recommendations. Any of them can be revisited, and non
     - approval bound to the provider, model and threshold together, and only explicit confirmations count as
       labels.
   - **Low:** slice numbers for PDFs.
+- **Codex round 4** (2026-12-02): it confirmed answer validation and the slice numbers. It found 2 high, 3 medium
+  and 1 low finding in the rest, all folded in:
+  - **High:**
+    - the intent's directory is `fsync`ed before the rename;
+    - identity is a marker file's inode, held by a hard link outside `history/`, so it works without birth time;
+    - Remind Me's atomic reset: it switches the namespace, sweeps every member, and refuses stale creates when
+      they commit.
+  - **Medium:**
+    - the key lookup and the reservation in one step, with in-flight keys shared;
+    - an overflow rule for the whole-request limit;
+    - approval bound to the exact endpoint, the model revision and each answer's reported model.
+  - **Low:** `adriftSince` exists only strictly below 0.2.
