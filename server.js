@@ -3,6 +3,7 @@
 // MyStash server, slice 1c (docs/plan.md, "Build slices"): health, the token route the Shortcut and the CLI post
 // to, the browser's own add and list, and stash-token issuing. Enrichment, heat and the page come in later slices.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -25,7 +26,10 @@ const STATIC = {
 // The page runs only its own script and style, talks only to MyStash, and is never framed.
 const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const MAX_BODY = 64 * 1024;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
+const MAX_BODY = 64 * 1024;
+// A share with no Idempotency-Key (the iOS Shortcut sends none) gets a key made from what was shared: the same share
+// again within this window is the same capture (a retry), and after it, a reshare.
+const CONTENT_KEY_TTL_MS = 10 * 60 * 1000;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
 const RATE = { windowMs: 60 * 1000, max: 30 };
 
 class HttpError extends Error {
@@ -98,15 +102,17 @@ async function readCapture(req, { formsAllowed = true } = {}) {
   }
 }
 
+// Every error carries `message` too: the Shortcut shows that one field, whatever happened.
 function errorResponse(res, error) {
-  if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message, code: error.code });
-  if (error instanceof CaptureError) return sendJson(res, 400, { error: error.message, code: error.code });
+  if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
+  if (error instanceof CaptureError) return sendJson(res, 400, { error: error.message, code: error.code, message: `Not stashed: ${error.message}.` });
   // Store failures, and raw filesystem errors (EACCES, EIO, ENOSPC…) from reading a stash.
   if (error && (['unavailable', 'uncertain', 'write_failed', 'corrupt'].includes(error.code) || /^E[A-Z]+$/.test(String(error.code || '')))) {
-    return sendJson(res, 503, { error: "Your stash can't be saved right now. Try again in a minute.", code: 'unavailable' });
+    const text = "Your stash can't be saved right now. Try again in a minute.";
+    return sendJson(res, 503, { error: text, code: 'unavailable', message: text });
   }
   console.error(error);
-  return sendJson(res, 500, { error: 'Something went wrong.', code: 'internal' });
+  return sendJson(res, 500, { error: 'Something went wrong.', code: 'internal', message: 'Something went wrong.' });
 }
 
 function sendStatic(req, res, file, type) {
@@ -200,18 +206,15 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       req.resume();
       throw new HttpError(429, 'slow_down', 'Too many shares at once. Try again in a minute.');
     }
-    const key = req.headers['idempotency-key'];
-    if (!key) {
-      req.resume();
-      throw new HttpError(400, 'key_required', 'Send an Idempotency-Key header with each share.');
-    }
     const input = await readCapture(req);
+    const given = req.headers['idempotency-key'];
+    const key = given || `content-${crypto.createHash('sha256').update(JSON.stringify([input.url ?? null, input.text ?? null, input.priority ?? null])).digest('base64url').slice(0, 32)}`;
     await store.change(memberId, (draft) => {
       if (!tokenMatches(draft, token)) throw new HttpError(401, 'bad_token', 'That stash token is not valid. Set up the Shortcut again from MyStash.');
-      const result = capture(draft, input, { now: now(), key, timeZone });
+      const result = capture(draft, input, { now: now(), key, keyTtlMs: given ? 0 : CONTENT_KEY_TTL_MS, timeZone });
       return result.repeat ? unchanged(result) : result;
     });
-    sendJson(res, 202, { ok: true, open: publicUrl });
+    sendJson(res, 202, { ok: true, open: publicUrl, message: 'Stashed.' });
   }
 
   async function addItem(req, res, memberId) {

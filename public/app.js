@@ -175,6 +175,7 @@
     try {
       const { token, intakeUrl } = await api('POST', 'api/token', replace ? { replace: true } : {});
       $('intakeUrl').value = new URL(intakeUrl, location.href).href;
+      $('makeCommand').value = `node scripts/make-shortcut.js --url ${$('intakeUrl').value}`;
       $('tokenValue').value = token;
       $('tokenBox').hidden = false;
       hasToken = true;

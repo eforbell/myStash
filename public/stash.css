@@ -84,3 +84,6 @@ textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(-
 .chips span { display: block; text-align: center; padding: 8px 4px; border: 1px solid var(--border); border-radius: 10px; font-weight: 600; font-size: 0.9rem; }
 .chips input:checked + span { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .chips input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.token h3 { margin: 10px 0 0; font-size: 1rem; }
+.manual summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 0; }
