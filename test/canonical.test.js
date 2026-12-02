@@ -106,3 +106,12 @@ test('a long list of quoted URLs is read in linear time', () => {
   assert.equal(found[3999].match, 'https://example.com/3999');
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 100, '4,000 quoted URLs in under 100 ms');
 });
+
+test('an unmatched bracket inside a quoted URL never swallows the URLs after it', () => {
+  assert.deepEqual(urlsInText("'https://example.com/search?q=(','https://example.org/next'").map((u) => u.match),
+    ['https://example.com/search?q=(', 'https://example.org/next']);
+  const many = ["'https://example.com/search?q=('"].concat(Array.from({ length: 200 }, (_, i) => `'https://example.org/${i}'`)).join(',');
+  assert.equal(urlsInText(many).length, 201);
+  assert.deepEqual(urlsInText("'https://example.com/p?f=('Milk]','Cheese')'").map((u) => u.match),
+    ["https://example.com/p?f=('Milk]','Cheese')"]);
+});
