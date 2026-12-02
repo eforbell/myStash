@@ -373,8 +373,10 @@ nothing is auto-applied until it has passed on the hand-labeled evaluation set (
 least 90% accuracy among the items it would auto-apply, while auto-applying at least 60% of them, at a chosen
 `confidence` threshold. The approval records exactly what was evaluated: the provider, the exact
 `DECISIONS_BASE_URL`, the model, the model revision when the server reports one (homeDecide does), and the
-threshold. Auto-apply runs only while the configuration matches all of them. Each answer's own provenance (the
-`model` it reports) must match too. Changing any of them, the endpoint or the threshold included, puts it back to
+threshold. Auto-apply runs only while the configuration matches all of them. Each auto-applied answer must also
+identify the approved model **immutably**: either a dated or pinned model id (not a moving alias), or the approved
+revision reported by the server. An answer whose model identity can't be checked that way is only ever a
+suggestion. Changing any of them, the endpoint or the threshold included, puts it back to
 suggestion-only until the new setup is evaluated. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
 
 For every answer, MyStash records the provider, the model, the full probabilities, the confidence and whether it
@@ -411,7 +413,9 @@ request. Each field has its own cap, and the whole payload is capped at 4,000 ch
   3. category descriptions, down to 80 characters each, then dropped;
   4. the description;
   5. the shared text.
-  If the required structure alone is over the limit, the item isn't classified and gets no suggestion.
+  After the last trim the serialized body is measured again. If it is still over the limit (long titles, URLs or
+  category names can do that), or if the required structure alone is over it, the item isn't classified and gets
+  no suggestion.
 - **One URL rule everywhere.** The query and fragment are dropped from the URL field **and from any URL found in
   another field's text**. They add nothing to sorting and can carry signatures or tokens.
 - **The opt-in is checked when each request is sent,** not when work is queued. So turning the provider off
@@ -614,15 +618,20 @@ then a worker makes it so:
   part of the item. So purging the item can't drop it. It is removed only once Remind Me confirms.
 - **After a restore,** MyStash's records are older than Remind Me's. Remind Me may hold reminders MyStash no
   longer knows about, including some for members missing from the restored copy. So, before any create:
-  1. MyStash writes a new `namespace` and "reset owed" to `live/app.json`, durably.
+  1. MyStash writes a new `namespace`, an incremented `resetGen` and "reset owed" to `live/app.json`, durably.
   2. It calls Remind Me's **reset** (below), which in **one transaction** does two things. It makes the new
      namespace the only one Remind Me accepts from MyStash. And it cancels, with tombstones, every active MyStash
      reminder for **every** member. A create from before the reset that commits afterwards is refused, because its
      ref is in the old namespace. So no stale reminder can slip in after the sweep.
   3. Once the reset is confirmed, MyStash clears "reset owed" and creates the wanted reminders afresh, under the
      new namespace.
-  Creates stay paused while "reset owed" is set, and that mark survives a crash. The reset is idempotent, so
-  repeating it with the same namespace is harmless.
+  Creates stay paused while "reset owed" is set, and that mark survives a crash.
+- **Resets are ordered.** Remind Me stores the last applied `resetGen` for each app, and a reset is applied only
+  in a compare-and-set:
+  - a higher generation is applied;
+  - a repeat of the applied generation with the same namespace succeeds and sweeps nothing;
+  - a lower generation is refused as `stale`.
+  So a delayed reset can never switch back to an older namespace or cancel a newer namespace's reminders.
 
 Remind Me has no API for other apps today, so this plan **extends Remind Me** (decided) with a small one:
 
@@ -632,9 +641,10 @@ Remind Me has no API for other apps today, so this plan **extends Remind Me** (d
   created, counts as success **and leaves a tombstone**. A later create with a tombstoned `ref` is refused as
   `gone`. So a create that arrives after its own cancel (a slow network, a retry) can never bring the nag back;
 - the pair `(app, ref)` is unique, so a retried create returns the existing reminder instead of a second one;
-- `POST /api/external/reset {app, namespace}`: in one transaction, accept only `namespace` from that app from
-  now on, and cancel every active reminder from that app, for every member, leaving tombstones. A create is
-  checked against the accepted namespace when it commits;
+- `POST /api/external/reset {app, namespace, resetGen}`: in one transaction, and only if `resetGen` is newer
+  than the last one applied, accept only `namespace` from that app from now on, and cancel every active reminder
+  from that app, for every member, leaving tombstones. A create is checked against the accepted namespace when it
+  commits;
 - Remind Me shows these reminders like any other, marked "from MyStash", and the member can edit or delete them
   there. A delete by the member counts as cancelled for MyStash too.
 
@@ -842,7 +852,9 @@ stands:
 
 - **The app never writes `history/` in place.** A publish goes in this order:
   1. Build `live/.staging-<id>/` outside `history/`, including a marker file `IDENTITY`, and `fsync` it.
-  2. Hard-link that marker to `live/markers/<id>`.
+  2. Hard-link that marker to `live/markers/<id>`, and `fsync` `live/markers/`. If that directory was just
+     created, `fsync` its parent too. This happens before the intent, so a recorded inode always has a durable
+     link holding it.
   3. Write an intent record naming the id and the marker's device and inode. `fsync` the record **and its
      directory**, so the intent can't vanish in a power loss.
   4. Rename the staging directory to `history/snap-<id>` in one step, and `fsync` `history/`.
@@ -1109,3 +1121,10 @@ are settled by the plan's recommendations. Any of them can be revisited, and non
     - an overflow rule for the whole-request limit;
     - approval bound to the exact endpoint, the model revision and each answer's reported model.
   - **Low:** `adriftSince` exists only strictly below 0.2.
+- **Codex round 5** (2026-12-02): it confirmed the single-step key lookup and `adriftSince`. It found 2 high and
+  2 medium findings, folded in:
+  - **High:** `live/markers/` is `fsync`ed before the intent; resets carry a `resetGen` applied by
+    compare-and-set.
+  - **Medium:** the serialized size is rechecked after trimming; auto-apply needs an immutable model identity.
+  - These last fixes were not re-reviewed before merging. The Remind Me plan and backup slice 2 review them again
+    in code.
