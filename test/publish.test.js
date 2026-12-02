@@ -7,7 +7,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 const { createPublisher, SNAP_RE } = require('../lib/publish');
-const { createStore } = require('../lib/store');
+const { createStore, unchanged } = require('../lib/store');
+const { execFileSync } = require('node:child_process');
 const { capture } = require('../lib/capture');
 const { issueToken } = require('../lib/tokens');
 
@@ -106,11 +107,13 @@ test('a restore (even of the very snapshot we recorded) replaces live/, clears t
   assert.deepEqual(state.items.map((i) => i.sharedText), ['in the backup'], 'captures after the backup are lost: the honest limit');
   assert.equal(state.token, null, 'a token replaced after the backup can never come back');
   assert.equal(state.settings.restoredFrom, start.from);
-  assert.ok(fs.existsSync(path.join(root, 'live', 'restore.json')));
+  assert.equal(fs.existsSync(path.join(root, 'live', 'restore.json')), false, 'the restore finished and adopted the snapshot');
+  // A restart before any new publish, and one after, both find our own snapshot: the restore never runs twice.
+  assert.equal(make().publisher.checkAtStartup().outcome, 'ours');
+  await add(after.store, 'sam', 'captured days after the restore');
   await after.publisher.publish();
-  after.publisher.restoreDone();
-  assert.equal(fs.existsSync(path.join(root, 'live', 'restore.json')), false);
-  assert.equal(make().publisher.checkAtStartup().outcome, 'ours', 'the next start finds our own snapshot');
+  assert.equal(make().publisher.checkAtStartup().outcome, 'ours');
+  assert.deepEqual(items(root, 'sam'), ['in the backup', 'captured days after the restore']);
 });
 
 test('a restore that crashes midway is redone', async (t) => {
@@ -119,7 +122,7 @@ test('a restore that crashes midway is redone', async (t) => {
   await add(first.store, 'sam', 'in the backup');
   const id = await first.publisher.publish();
   await add(first.store, 'sam', 'after');
-  // The intent was written, then the crash.
+  // The restore's intent was written, then the crash (before the snapshot was adopted).
   fs.writeFileSync(path.join(root, 'live', 'restore.json'), JSON.stringify({ from: id, at: '2026-12-02T12:00:00Z' }));
   fs.mkdirSync(path.join(root, 'live', `.restore-${id}`));
   const again = make();
@@ -164,6 +167,63 @@ test('every commit is reported, so changes get published', async (t) => {
   const seen = [];
   const store = createStore({ root, onCommit: (member) => seen.push(member) });
   await add(store, 'sam', 'x');
-  await store.change('sam', () => ({ unchanged: true })).catch(() => {});
-  assert.deepEqual(seen.slice(0, 1), ['sam']);
+  await store.change('sam', () => unchanged('nothing to save'));
+  await store.change('sam', () => { throw new Error('refused'); }).catch(() => {});
+  assert.deepEqual(seen, ['sam'], 'only a real commit is reported');
+});
+
+test('publishes in the same second (or with the clock stepping back) never make a restart look like a restore', async (t) => {
+  for (let run = 0; run < 20; run += 1) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-publish-'));
+    try {
+      const store = createStore({ root });
+      let clock = Date.parse('2026-12-02T12:00:00Z');
+      const publisher = createPublisher({ root, store, now: () => clock, log: quiet });
+      await add(store, 'sam', 'one');
+      await publisher.publish();
+      await add(store, 'sam', 'two');
+      await publisher.publish();
+      clock -= 60 * 1000;
+      await add(store, 'sam', 'three');
+      await publisher.publish();
+      const ids = publisher.snapshots().map((s) => s.id);
+      assert.equal(ids.length, 2);
+      const again = createPublisher({ root, store: createStore({ root }), log: quiet });
+      assert.equal(again.checkAtStartup().outcome, 'ours', `run ${run}: ${ids.join(', ')}`);
+      assert.deepEqual(items(root, 'sam'), ['one', 'two', 'three']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a crash between the marker link and the intent keeps the previous snapshot as ours', async (t) => {
+  const { root, make } = setup(t);
+  const { store, publisher } = make();
+  await add(store, 'sam', 'one');
+  const id = await publisher.publish();
+  // A link for a snapshot that never got an intent, and its staging.
+  fs.mkdirSync(path.join(root, 'live', '.staging-snap-20261202T130000Z-0000-deadbeef'));
+  fs.writeFileSync(path.join(root, 'live', 'markers', 'snap-20261202T130000Z-0000-deadbeef'), 'x');
+  fs.mkdirSync(path.join(root, 'live', '.trash-snap-20261202T110000Z-0000-cafebabe'));
+  fs.writeFileSync(path.join(root, 'live', 'publish.json.123.abcd.tmp'), '{');
+  assert.deepEqual(make().publisher.checkAtStartup(), { outcome: 'ours', id });
+  assert.deepEqual(fs.readdirSync(path.join(root, 'live')).filter((n) => n.startsWith('.') || n.endsWith('.tmp')), [], 'leftovers cleaned');
+});
+
+test('a real tar backup and restore round trip is detected, and a plain tar-less restart is not', async (t) => {
+  const { root, make } = setup(t);
+  const first = make();
+  await add(first.store, 'sam', 'in the backup');
+  await first.publisher.publish();
+  const archive = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-tar-')), 'history.tgz');
+  t.after(() => fs.rmSync(path.dirname(archive), { recursive: true, force: true }));
+  execFileSync('tar', ['-C', root, '-czf', archive, 'history']);
+  await add(first.store, 'sam', 'after the backup');
+  assert.equal(make().publisher.checkAtStartup().outcome, 'ours');
+  fs.rmSync(path.join(root, 'history'), { recursive: true, force: true });
+  execFileSync('tar', ['-C', root, '-xzf', archive]);
+  assert.equal(make().publisher.checkAtStartup().outcome, 'restored');
+  assert.deepEqual(items(root, 'sam'), ['in the backup']);
+  assert.equal(make().publisher.checkAtStartup().outcome, 'ours');
 });

@@ -314,11 +314,10 @@ function main() {
   if (start.outcome === 'restored') console.log(`MyStash: restored from backup ${start.from}; stash tokens were cleared, so members set up their Shortcut again`);
   const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', timeZone, onTokenChange: () => publisher.publishNow() });
   app.init();
-  // A first snapshot at once on a fresh install or after a restore (so the next start finds our own), then hourly.
-  if (start.outcome !== 'ours') {
-    publisher.publish().then(() => { if (start.outcome === 'restored') publisher.restoreDone(); })
-      .catch((error) => console.error(`MyStash: publishing a snapshot failed: ${error.message}`));
-  }
+  // A first snapshot at once on a fresh install. After a normal restart, changes made just before the stop may not
+  // be published yet, so one is scheduled. (A restore has already adopted the restored snapshot as ours.)
+  if (start.outcome === 'none') publisher.publishNow();
+  else if (start.outcome === 'ours') publisher.noteChange();
   publisher.startHourly();
   const server = http.createServer(app.handle);
   listen(server, { env, defaultPort: 3015 }, (target) => {
