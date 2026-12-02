@@ -83,14 +83,22 @@
     const title = document.createElement('span');
     title.className = 'title';
     title.textContent = heading(item);
+    body.append(title);
+    if (item.description && item.kind === 'link') {
+      const desc = document.createElement('span');
+      desc.className = 'desc';
+      desc.textContent = item.description;
+      body.append(desc);
+    }
     const meta = document.createElement('span');
     meta.className = 'meta';
+    // Always the real host: a site's own name is set by the page and could claim anything.
     const bits = [isLink ? site(item.url) : 'Note', ago(item.capturedAt)].filter(Boolean);
     meta.append(document.createTextNode(bits.join(' · ')));
     if (item.priority) meta.append(chip(PRIORITY[item.priority] || item.priority, 'prio'));
     if (item.category && item.category !== 'unsorted') meta.append(chip(item.category));
     if (item.reshares) meta.append(chip(`shared ${item.reshares + 1}×`));
-    body.append(title, meta);
+    body.append(meta);
     li.append(body);
     return li;
   }

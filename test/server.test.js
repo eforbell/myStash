@@ -79,7 +79,7 @@ test('local mode: issue a token, stash by token, and list it', async (t) => {
 
     const list = await call('GET', '/api/items');
     assert.equal(list.json.items.length, 1);
-    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['capturedAt', 'category', 'id', 'kind', 'priority', 'reshares', 'sharedText', 'title', 'url']);
+    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['capturedAt', 'category', 'description', 'id', 'kind', 'priority', 'reshares', 'sharedText', 'site', 'title', 'url']);
     assert.equal(list.json.items[0].url, 'https://example.com/a?utm_source=x');
     assert.equal(list.json.items[0].priority, 'week');
     assert.ok(list.json.token.issuedAt);
