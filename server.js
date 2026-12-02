@@ -13,6 +13,17 @@ const { createStore, unchanged } = require('./lib/store');
 const { LOCAL_MEMBER, createSuiteIdentity } = require('./lib/suite-identity');
 const { hashToken, issueToken, tokenMatches, wellFormed } = require('./lib/tokens');
 
+const PUBLIC_DIR = path.join(__dirname, 'public');
+// The page's files, by request path. Nothing else is served from disk.
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/stash.css': ['stash.css', 'text/css; charset=utf-8'],
+};
+// The page runs only its own script and style, talks only to MyStash, and is never framed.
+const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 const MAX_BODY = 64 * 1024;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
 const RATE = { windowMs: 60 * 1000, max: 30 };
 
@@ -95,6 +106,21 @@ function errorResponse(res, error) {
   }
   console.error(error);
   return sendJson(res, 500, { error: 'Something went wrong.', code: 'internal' });
+}
+
+function sendStatic(req, res, file, type) {
+  let body;
+  try { body = fs.readFileSync(path.join(PUBLIC_DIR, file)); } catch { return sendJson(res, 404, { error: 'Not found.', code: 'not_found' }); }
+  res.writeHead(200, {
+    'content-type': type,
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'content-security-policy': PAGE_CSP,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
+  return undefined;
 }
 
 // The fields of an item the page needs (nothing internal: no work queue, no epochs).
@@ -225,7 +251,9 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     if (req.method === 'POST' && pathname === '/api/intake') return intake(req, res);
     const who = suite.gate(req, res, pathname);
     if (!who) return undefined;
-    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/health') return sendJson(res, 200, { ok: true });
+    const reading = req.method === 'GET' || req.method === 'HEAD';
+    if (reading && pathname === '/api/health') return sendJson(res, 200, { ok: true });
+    if (reading && STATIC[pathname]) return sendStatic(req, res, ...STATIC[pathname]);
     if (!who.memberId) return sendJson(res, 404, { error: 'Not found.', code: 'not_found' });
     if (req.method === 'GET' && pathname === '/api/items') return listItems(res, who.memberId);
     if (req.method === 'POST' && pathname === '/api/items') return addItem(req, res, who.memberId);

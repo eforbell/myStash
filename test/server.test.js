@@ -328,3 +328,38 @@ test('one unreadable stash keeps only that member out; a bad timezone refuses to
   assert.equal(householdTimeZone('America/Chicago'), 'America/Chicago');
   assert.throws(() => householdTimeZone('Not/AZone'), /HOUSEHOLD_TIMEZONE/);
 });
+
+test('the page is served with a strict policy; its files are open, the page itself is gated', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const page = await call('GET', '/');
+    assert.equal(page.status, 200);
+    assert.match(page.headers['content-type'], /^text\/html/);
+    assert.match(page.headers['content-security-policy'], /default-src 'none'; script-src 'self'/);
+    assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+    assert.equal(page.headers['x-content-type-options'], 'nosniff');
+    assert.match(page.text, /<script src="app.js"><\/script>/);
+    assert.doesNotMatch(page.text, /<script>(?!<\/script>)/, 'no inline script (the policy would block it)');
+    for (const [p, type] of [['/app.js', /javascript/], ['/stash.css', /text\/css/]]) {
+      const res = await call('GET', p);
+      assert.equal(res.status, 200, p);
+      assert.match(res.headers['content-type'], type);
+    }
+    assert.equal((await call('GET', '/server.js')).status, 404, 'nothing outside public/ is served');
+    assert.equal((await call('GET', '/../package.json')).status, 404);
+  });
+  const reader = snapshotOf([SAM]);
+  await withApp(t, { env: TAILNET, reader }, async ({ call }) => {
+    const nav = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    assert.equal((await call('GET', '/', nav)).status, 403, 'no identity: the ask page');
+    assert.equal((await call('GET', '/', { ...as(SAM), ...nav })).status, 200);
+    assert.equal((await call('GET', '/stash.css', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'style' })).status, 200);
+  });
+});
+
+test('a Shortcut-style key (two 9-digit numbers and a hyphen) is accepted', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const form = new URLSearchParams({ text: 'https://example.com/from-shortcut', priority: '' }).toString();
+    assert.equal((await call(...intake(token, '100000000-999999999', form, 'application/x-www-form-urlencoded'))).status, 202);
+  });
+});
