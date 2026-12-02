@@ -145,6 +145,11 @@ So `POST /api/intake` is a **token route**, built the way Remind Me's `POST /api
   retries: the native queue gives up after 14 days and tells you so. A repeat returns the same receipt and adds
   nothing. Two retries that arrive at once are serialized by the member chain. Tests cover a lost receipt
   followed by a late retry, and two concurrent retries.
+- **A share with no key** (the iOS Shortcut sends none: random keys are hard to build in the Shortcuts editor)
+  gets a key made from what was shared, valid for **10 minutes**. The same share again within that window is the
+  same capture; the same link later is a reshare. A remembered item that has since gone to the Locker is never
+  treated as a retry, so sharing it again restores it. The `content-` prefix is the server's: a client key may not
+  use it.
 
 The browser's own adds (paste box, file picker, bookmarklet page) go through the member-authenticated
 `POST /api/items`. That route keeps the guard's exact-`Origin` check, and multipart is allowed there explicitly.
@@ -158,22 +163,28 @@ A test through the **generated** ingress (as Home Watch did for its probe routes
 
 ### The Shortcut
 
-The contract the Shortcut and the CLI share, as `multipart/form-data`:
+The contract the Shortcut and the CLI share, as a form (`application/x-www-form-urlencoded` or
+`multipart/form-data`) or JSON:
 
 | Shared input | Fields sent |
 |---|---|
 | A URL (with or without text) | `url`, plus `text` when the app shared a caption |
 | Text only | `text`. If it contains exactly one URL, the server treats it as that URL, with the rest as `text` |
 | A file (PDF, image) | `file`, plus `name`. **From slice 9**; until then the Shortcut accepts URLs and text only |
-| Any of them | `priority` (`today`, `week`, `someday`, or empty), plus the `Idempotency-Key` header |
+| Any of them | `priority`: `today`, `week`, `someday`, or empty. The menu's words work too: "This week" is `week`, "No rush" is none. An `Idempotency-Key` header is optional (see "Idempotency") |
 
-- **Setup:** when the token is issued, the page shows the household's stash URL and the token as one QR code and
-  text. The Shortcut asks for both on first run (an "Import Question"), so nothing is baked into the shared
-  Shortcut.
-- **What you see:** on success, a notification, "Stashed." On failure, a notification saying why in plain words:
-  "Not on the home network", "Stash token was replaced — set it up again" or "Too big (25 MB max)". Nothing is
-  queued, so the original is still in the app you shared from.
-- Tested on a phone as part of the first slice, on Wi-Fi at home and on cellular over the tailnet.
+- **Setup (as built):** nobody builds the Shortcut in the editor. `scripts/make-shortcut.js`, run on a Mac, writes
+  it with the stash address and the member's token already in it, and signs it with macOS's `shortcuts sign`. The
+  member AirDrops the file to their iPhone and taps Add Shortcut. The file holds the token, so it goes only to the
+  member's own phone and is deleted afterwards (`*.shortcut` is git-ignored). The page shows the command with the
+  address filled in, and the three actions for building it by hand as a fallback.
+- **Later, for members without a Mac:** a Shortcut whose Import Questions ask for the address and token holds no
+  secret, so it could be signed once and offered from the page. The native extension (below) replaces both.
+- **What you see:** every answer on the token route carries `message`, and the Shortcut shows it as a notification:
+  "Stashed.", or the problem in plain words ("Not stashed: …", "That stash token is not valid. Set up the Shortcut
+  again…"). Nothing is queued, so the original is still in the app you shared from.
+- **Tested on a phone on 2026-12-02:** the made Shortcut imported and stashed from the share sheet. Its workflow
+  format is now pinned by a test; change it only with a new phone test.
 
 ### The native extension
 

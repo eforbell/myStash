@@ -26,10 +26,10 @@ const STATIC = {
 // The page runs only its own script and style, talks only to MyStash, and is never framed.
 const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 64 * 1024;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
 // A share with no Idempotency-Key (the iOS Shortcut sends none) gets a key made from what was shared: the same share
 // again within this window is the same capture (a retry), and after it, a reshare.
-const CONTENT_KEY_TTL_MS = 10 * 60 * 1000;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
+const CONTENT_KEY_TTL_MS = 10 * 60 * 1000;
 const RATE = { windowMs: 60 * 1000, max: 30 };
 
 class HttpError extends Error {
@@ -208,6 +208,9 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     }
     const input = await readCapture(req);
     const given = req.headers['idempotency-key'];
+    if (given && String(given).startsWith('content-')) {
+      throw new HttpError(400, 'bad_key', 'Idempotency-Key may not start with "content-": those are made by the server.');
+    }
     const key = given || `content-${crypto.createHash('sha256').update(JSON.stringify([input.url ?? null, input.text ?? null, input.priority ?? null])).digest('base64url').slice(0, 32)}`;
     await store.change(memberId, (draft) => {
       if (!tokenMatches(draft, token)) throw new HttpError(401, 'bad_token', 'That stash token is not valid. Set up the Shortcut again from MyStash.');

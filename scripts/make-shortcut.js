@@ -25,7 +25,9 @@ const OBJ = '￼'; // where a variable sits inside Shortcuts' text fields
 function args(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const [flag, inline] = argv[i].split('=');
+    const at = argv[i].indexOf('=');
+    const flag = at < 0 ? argv[i] : argv[i].slice(0, at);
+    const inline = at < 0 ? undefined : argv[i].slice(at + 1);
     const take = () => (inline !== undefined ? inline : argv[++i]);
     if (flag === '--url') out.url = take();
     else if (flag === '--token') out.token = take();
@@ -55,6 +57,8 @@ function workflow({ url, token, menu = true }) {
   const actions = [];
   const form = [['text', variable(shortcutInput)]];
   if (menu) {
+    // This exact form (plain list items, the menu taking the list as its input) was imported and run on an iPhone on
+    // 2026-12-02. Change it only with a new test on a phone.
     actions.push({ WFWorkflowActionIdentifier: 'is.workflow.actions.list', WFWorkflowActionParameters: { WFItems: ['Today', 'This week', 'Someday', 'No rush'] } });
     actions.push({ WFWorkflowActionIdentifier: 'is.workflow.actions.choosefromlist', WFWorkflowActionParameters: { UUID: chosen, WFChooseFromListActionPrompt: 'When?' } });
     form.push(['priority', variable(output(chosen, 'Chosen Item'))]);
@@ -90,6 +94,7 @@ function workflow({ url, token, menu = true }) {
     WFWorkflowMinimumClientVersionString: '900',
     WFWorkflowIcon: { WFWorkflowIconStartColor: 431817727, WFWorkflowIconGlyphNumber: 59446 },
     WFWorkflowTypes: ['ActionExtension'],
+    // As tested on the phone: Safari's page, links, articles and text.
     WFWorkflowInputContentItemClasses: ['WFURLContentItem', 'WFSafariWebPageContentItem', 'WFArticleContentItem', 'WFStringContentItem'],
     WFWorkflowHasShortcutInputVariables: true,
     WFWorkflowOutputContentItemClasses: [],
@@ -113,9 +118,15 @@ function plist(value) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${node(value, '')}\n</plist>\n`;
 }
 
+// Asks without echoing the answer, so the token doesn't stay in the terminal's scrollback.
 function ask(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => rl.question(question, (answer) => { rl.close(); resolve(answer.trim()); }));
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  let muted = false;
+  rl._writeToOutput = (chunk) => { if (!muted) rl.output.write(chunk); };
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => { rl.output.write('\n'); rl.close(); resolve(answer.trim()); });
+    muted = true;
+  });
 }
 
 async function main() {
@@ -132,22 +143,33 @@ async function main() {
   const token = opts.token || await ask('Paste your stash token (ms1_…): ');
   if (!/^ms1_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('that is not a stash token: it starts with ms1_ (copy it from MyStash)');
   const out = path.resolve(opts.out || path.join(os.homedir(), 'Desktop', 'MyStash.shortcut'));
+  if (!out.endsWith('.shortcut')) throw new Error('--out must name a .shortcut file');
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-shortcut-'));
+  // The work folder holds the token: it goes whatever happens, Ctrl-C included.
+  const cleanup = () => fs.rmSync(work, { recursive: true, force: true });
+  process.once('SIGINT', () => { cleanup(); process.exit(130); });
   try {
     const unsigned = path.join(work, 'MyStash.shortcut');
     fs.writeFileSync(unsigned, plist(workflow({ url: url.href, token, menu: !opts.noMenu })), { mode: 0o600 });
     execFileSync('plutil', ['-lint', unsigned], { stdio: 'pipe' });
     execFileSync('plutil', ['-convert', 'binary1', unsigned], { stdio: 'pipe' });
-    fs.rmSync(out, { force: true });
+    const signed = path.join(work, 'signed.shortcut');
     try {
-      execFileSync('shortcuts', ['sign', '--mode', 'anyone', '--input', unsigned, '--output', out], { stdio: 'pipe' });
-    } catch {
-      execFileSync('shortcuts', ['sign', '--mode', 'people-who-know-me', '--input', unsigned, '--output', out], { stdio: 'pipe' });
+      execFileSync('shortcuts', ['sign', '--mode', 'anyone', '--input', unsigned, '--output', signed], { stdio: 'pipe' });
+    } catch (anyone) {
+      try {
+        execFileSync('shortcuts', ['sign', '--mode', 'people-who-know-me', '--input', unsigned, '--output', signed], { stdio: 'pipe' });
+      } catch (known) {
+        throw new Error(`signing failed (${String(anyone.stderr || anyone.message).trim()}; then ${String(known.stderr || known.message).trim()}). Is this Mac signed in to iCloud?`);
+      }
     }
+    fs.chmodSync(signed, 0o600);
+    // Only now, with a signed file in hand, is anything at --out replaced.
+    fs.copyFileSync(signed, out);
     fs.chmodSync(out, 0o600);
   } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+    cleanup();
   }
   console.log(`Made ${out}`);
   console.log('Next: AirDrop it to your iPhone (Finder: right-click > Share > AirDrop), open it, and tap Add Shortcut.');

@@ -45,7 +45,7 @@ function send(base, method, p, headers = {}, body = null) {
 async function withApp(t, { env = {}, reader, now } = {}, fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-server-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const store = createStore({ root });
+  const store = createStore({ root, ...(now ? { now } : {}) });
   const suite = createSuiteIdentity(env, { reader });
   const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', now });
   app.init();
@@ -407,4 +407,36 @@ test('every refusal on the token route carries a message the Shortcut can show',
     const wrong = await call(...intake(token, 'share-0002', json({ url: 'ftp://example.com/' })));
     assert.match(wrong.json.message, /^Not stashed: /);
   });
+});
+
+test('client keys may not use the server\'s content- prefix', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const res = await call(...intake(token, 'content-abcdefgh', json({ text: 'x' })));
+    assert.equal(res.status, 400);
+    assert.equal(res.json.code, 'bad_key');
+  });
+});
+
+test('the made Shortcut: share-sheet links and text, a wired menu, a form post with the token, the message shown', () => {
+  const { workflow, plist } = require('../scripts/make-shortcut');
+  const wf = workflow({ url: 'https://stash.example/stash/api/intake', token: `ms1_${'A'.repeat(43)}` });
+  assert.deepEqual(wf.WFWorkflowTypes, ['ActionExtension']);
+  assert.ok(wf.WFWorkflowInputContentItemClasses.includes('WFURLContentItem'));
+  const [list, choose, post, value, notify] = wf.WFWorkflowActions;
+  assert.equal(list.WFWorkflowActionIdentifier, 'is.workflow.actions.list');
+  assert.deepEqual(list.WFWorkflowActionParameters.WFItems, ['Today', 'This week', 'Someday', 'No rush'], 'the form proven on an iPhone');
+  assert.equal(choose.WFWorkflowActionIdentifier, 'is.workflow.actions.choosefromlist');
+  const p = post.WFWorkflowActionParameters;
+  assert.equal(post.WFWorkflowActionIdentifier, 'is.workflow.actions.downloadurl');
+  assert.equal(p.WFHTTPMethod, 'POST');
+  assert.equal(p.WFHTTPBodyType, 'Form');
+  assert.equal(p.WFHTTPHeaders.Value.WFDictionaryFieldValueItems[0].WFValue.Value.string, `Bearer ms1_${'A'.repeat(43)}`);
+  const fields = Object.fromEntries(p.WFFormValues.Value.WFDictionaryFieldValueItems.map((i) => [i.WFKey.Value.string, i.WFValue.Value.attachmentsByRange['{0, 1}']]));
+  assert.deepEqual(fields.text, { Type: 'ExtensionInput' });
+  assert.equal(fields.priority.OutputUUID, choose.WFWorkflowActionParameters.UUID);
+  assert.equal(value.WFWorkflowActionParameters.WFDictionaryKey, 'message');
+  assert.equal(value.WFWorkflowActionParameters.WFInput.Value.OutputUUID, p.UUID);
+  assert.equal(notify.WFWorkflowActionParameters.WFNotificationActionBody.Value.attachmentsByRange['{0, 1}'].OutputUUID, value.WFWorkflowActionParameters.UUID);
+  assert.match(plist(wf), /^<\?xml[\s\S]*<key>WFWorkflowActions<\/key>/);
 });
