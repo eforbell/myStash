@@ -152,7 +152,10 @@ test('the token route refuses what it should, with a reason', async (t) => {
 test('a replaced token stops working at once, and after a restart', async (t) => {
   await withApp(t, {}, async ({ call, restart }) => {
     const first = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
-    const second = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
+    const refused = await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}');
+    assert.equal(refused.status, 409, 'a working token is never replaced by accident');
+    assert.equal(refused.json.code, 'token_exists');
+    const second = (await call('POST', '/api/token', { 'content-type': 'application/json' }, json({ replace: true }))).json.token;
     const body = json({ url: 'https://example.com/a' });
     assert.equal((await call(...intake(first, 'share-0001', body))).status, 401);
     assert.equal((await call(...intake(second, 'share-0002', body))).status, 202);
@@ -277,7 +280,14 @@ test('/api/token takes JSON only, and a local-mode write from another site is re
 });
 
 test('local mode under Home Base keeps the stash closed until household sign-in is on', async (t) => {
-  await withApp(t, { env: { SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock' } }, async ({ call }) => {
+  await withApp(t, { env: { SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock' } }, async ({ call, store }) => {
+    // A token from before (say, tailnet mode was switched back off) is closed out too.
+    const { issueToken } = require('../lib/tokens');
+    let oldToken;
+    await store.change('m_sam', (draft) => { oldToken = issueToken(draft); });
+    const shared = await call(...intake(oldToken, 'share-off01', json({ text: 'x' })));
+    assert.equal(shared.status, 403);
+    assert.equal(shared.json.code, 'needs_household_sign_in');
     assert.equal((await call('GET', '/api/health')).status, 200);
     for (const [method, p] of [['GET', '/api/items'], ['POST', '/api/token'], ['GET', '/']]) {
       const res = await call(method, p, { 'content-type': 'application/json' }, method === 'POST' ? '{}' : null);
@@ -338,7 +348,9 @@ test('the page is served with a strict policy; its files are open, the page itse
     assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
     assert.equal(page.headers['x-content-type-options'], 'nosniff');
     assert.match(page.text, /<script src="app.js"><\/script>/);
-    assert.doesNotMatch(page.text, /<script>(?!<\/script>)/, 'no inline script (the policy would block it)');
+    assert.doesNotMatch(page.text, /<script\b(?![^>]*\bsrc=)/, 'no inline script (the policy would block it)');
+    assert.doesNotMatch(page.text, /\s(style|on\w+)=/, 'no inline style or handlers');
+    assert.doesNotMatch(page.headers['content-security-policy'], /data:/);
     for (const [p, type] of [['/app.js', /javascript/], ['/stash.css', /text\/css/]]) {
       const res = await call('GET', p);
       assert.equal(res.status, 200, p);

@@ -14,41 +14,43 @@
     <button type="button" class="add" id="addOpen" aria-label="Stash something">+</button>
   </header>
 
-  <p class="banner" id="banner" role="alert" hidden></p>
+  <p class="banner" id="banner" role="status" hidden></p>
 
   <section class="list" aria-label="Your stash">
     <p class="count" id="count"></p>
-    <ul id="items"></ul>
+    <ul id="items" role="list"></ul>
     <p class="empty" id="empty" hidden>Nothing stashed yet. Share something from your iPhone, or tap <strong>+</strong>.</p>
   </section>
 
   <section class="setup" aria-labelledby="setupTitle">
     <h2 id="setupTitle">Share from your iPhone</h2>
     <p id="setupStatus">MyStash shows up in the share sheet through a Shortcut that knows your stash token.</p>
-    <button type="button" class="secondary" id="tokenButton">Set up the Shortcut</button>
+    <button type="button" class="secondary" id="tokenButton" disabled>Set up the Shortcut</button>
     <div class="token" id="tokenBox" hidden>
-      <p class="warn">Copy these now: the token is shown only once. Making a new one stops the old Shortcut working.</p>
+      <p class="warn" id="tokenWarn" tabindex="-1">Copy these now: the token is shown only once. Making a new one stops the old Shortcut working.</p>
       <label for="intakeUrl">Address</label>
       <div class="copyrow"><input id="intakeUrl" readonly><button type="button" data-copy="intakeUrl">Copy</button></div>
       <label for="tokenValue">Token</label>
       <div class="copyrow"><input id="tokenValue" readonly><button type="button" data-copy="tokenValue">Copy</button></div>
       <ol class="steps">
         <li>In <strong>Shortcuts</strong>, make a new shortcut named <em>MyStash</em>. In its details, turn on <em>Show in Share Sheet</em> and let it receive URLs and Text.</li>
-        <li>Add <em>Choose from Menu</em> with the prompt <em>When?</em> and the items <em>today</em>, <em>week</em>, <em>someday</em> and <em>skip</em>. In each, add a <em>Text</em> action holding that word (leave it empty for skip).</li>
-        <li>After the menu, add <em>Get Contents of URL</em>. Paste the address. Method: <em>POST</em>. Headers: <code>Authorization</code> = <code>Bearer </code> followed by the token, and <code>Idempotency-Key</code> = two <em>Random Number</em>s between 100000000 and 999999999, joined by a hyphen, made just before this step. Request Body: <em>Form</em>, with <code>text</code> = <em>Shortcut Input</em> and <code>priority</code> = the menu's result.</li>
-        <li>Add <em>Show Notification</em> with the contents of the URL. A share says <code>"ok":true</code>; anything else says what went wrong.</li>
+        <li>Add <em>Choose from Menu</em> with the prompt <em>When?</em> and the items <em>today</em>, <em>week</em>, <em>someday</em> and <em>skip</em>. In each, add a <em>Text</em> action holding that word (leave it empty for skip). After the menu, its result is the <em>Menu Result</em> variable.</li>
+        <li>Add two <em>Random Number</em> actions, each between 100000000 and 999999999, then one <em>Text</em> action holding the first number, a hyphen, and the second number. That is the share's key.</li>
+        <li>Add <em>Get Contents of URL</em>. Paste the address. Method: <em>POST</em>. Headers: <code>Authorization</code> = <code>Bearer </code> followed by the token, and <code>Idempotency-Key</code> = the key from the step before. Request Body: <em>Form</em>, with two <em>Text</em> fields (not File): <code>text</code> = <em>Shortcut Input</em> and <code>priority</code> = <em>Menu Result</em>.</li>
+        <li>Add <em>Get Dictionary Value</em> for the key <code>error</code> in <em>Contents of URL</em>. Then <em>If</em> it has any value, <em>Show Notification</em> with it; <em>Otherwise</em>, <em>Show Notification</em> saying <em>Stashed.</em></li>
       </ol>
     </div>
   </section>
 </main>
 
-<div class="sheet" id="addSheet" hidden>
-  <form class="sheet-card" id="addForm" aria-labelledby="addTitle">
+<dialog class="sheet" id="addSheet" aria-labelledby="addTitle">
+  <form class="sheet-card" id="addForm" method="dialog">
     <div class="sheet-bar">
       <button type="button" class="link" id="addCancel">Cancel</button>
       <h2 id="addTitle">Stash</h2>
       <button type="submit" class="primary" id="addSubmit">Stash</button>
     </div>
+    <p class="sheet-error" id="addError" role="alert" hidden></p>
     <label for="addText" class="visually-hidden">A link or a note</label>
     <textarea id="addText" rows="3" placeholder="Paste a link, or write a note" required></textarea>
     <fieldset class="chips">
@@ -58,7 +60,7 @@
       <label><input type="radio" name="priority" value="someday"><span>Someday</span></label>
     </fieldset>
   </form>
-</div>
+</dialog>
 
 <script src="app.js"></script>
 </body>

@@ -6,6 +6,13 @@
   const $ = (id) => document.getElementById(id);
   const PRIORITY = { today: 'Today', week: 'This week', someday: 'Someday' };
 
+  // A random key, in secure contexts and plain-http development alike.
+  function randomKey() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   function banner(text, ok = false) {
     const el = $('banner');
     el.textContent = text;
@@ -13,19 +20,22 @@
     el.hidden = !text;
   }
 
-  async function api(method, path, body) {
-    const headers = { accept: 'application/json' };
-    const init = { method, headers, credentials: 'same-origin' };
+  async function api(method, path, body, headers = {}) {
+    const init = { method, headers: { accept: 'application/json', ...headers }, credentials: 'same-origin' };
     if (body !== undefined) {
-      headers['content-type'] = 'application/json';
+      init.headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    if (method === 'POST' && path === 'api/items') headers['idempotency-key'] = `page-${crypto.randomUUID()}`;
     let res;
     try { res = await fetch(path, init); } catch { throw new Error("MyStash can't be reached. Check you're on the home network."); }
     let data = null;
     try { data = await res.json(); } catch { /* not JSON */ }
-    if (!res.ok) throw new Error((data && data.error) || `Something went wrong (${res.status}).`);
+    if (!res.ok) {
+      // The household gate answers with { error: code, message }, MyStash itself with { error: message, code }.
+      const error = new Error((data && (data.message || data.error)) || `Something went wrong (${res.status}).`);
+      error.code = data && data.code;
+      throw error;
+    }
     return data;
   }
 
@@ -85,13 +95,13 @@
     return li;
   }
 
-  let hasToken = false;
+  // null until the stash has loaded: the token button does nothing before then.
+  let hasToken = null;
 
   async function load() {
     try {
       const data = await api('GET', 'api/items');
-      const list = $('items');
-      list.replaceChildren(...data.items.map(row));
+      $('items').replaceChildren(...data.items.map(row));
       $('empty').hidden = data.items.length > 0;
       $('count').textContent = data.items.length ? `${data.items.length} stashed` : '';
       hasToken = Boolean(data.token);
@@ -99,59 +109,83 @@
         ? `Your Shortcut's token was made ${ago(data.token.issuedAt)}. Make a new one only if you lost it: the old one stops working.`
         : 'MyStash shows up in the share sheet through a Shortcut that knows your stash token.';
       $('tokenButton').textContent = hasToken ? 'Make a new token' : 'Set up the Shortcut';
+      $('tokenButton').disabled = false;
     } catch (error) {
       banner(error.message);
     }
   }
 
-  // The add sheet.
+  // The add sheet: a modal dialog. One key per sheet session, so retrying after a lost answer never adds twice.
   const sheet = $('addSheet');
-  const openSheet = () => { sheet.hidden = false; $('addText').focus(); };
-  const closeSheet = () => { sheet.hidden = true; $('addForm').reset(); };
-  $('addOpen').addEventListener('click', openSheet);
+  let addKey = null;
+  const sheetError = (text) => { $('addError').textContent = text; $('addError').hidden = !text; };
+  $('addOpen').addEventListener('click', () => {
+    addKey = `page-${randomKey()}`;
+    sheetError('');
+    sheet.showModal();
+    $('addText').focus();
+  });
+  function closeSheet() {
+    sheet.close();
+    $('addForm').reset();
+    addKey = null;
+    $('addOpen').focus();
+  }
   $('addCancel').addEventListener('click', closeSheet);
+  sheet.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(); });
   sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) closeSheet(); });
+  // A changed text is a different capture: it gets a new key.
+  $('addText').addEventListener('input', () => { addKey = `page-${randomKey()}`; });
   $('addForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = $('addText').value.trim();
     if (!text) return;
     const chosen = document.querySelector('input[name="priority"]:checked');
+    const priority = chosen ? chosen.value : '';
     const submit = $('addSubmit');
     submit.disabled = true;
+    sheetError('');
     try {
       const looksLikeUrl = /^https?:\/\/\S+$/i.test(text);
-      const result = await api('POST', 'api/items', looksLikeUrl ? { url: text, priority: chosen ? chosen.value : '' } : { text, priority: chosen ? chosen.value : '' });
+      const result = await api('POST', 'api/items', looksLikeUrl ? { url: text, priority } : { text, priority }, { 'idempotency-key': addKey });
       closeSheet();
       banner(result.outcome === 'added' ? 'Stashed.' : result.outcome === 'restored' ? 'Back in your stash.' : 'You stashed this again.', true);
       await load();
     } catch (error) {
-      banner(error.message);
+      sheetError(error.message);
     } finally {
       submit.disabled = false;
     }
   });
 
-  // The Shortcut's token: shown once.
+  // The Shortcut's token: shown once. Replacing a working one takes a second tap, and the server also refuses a
+  // replacement it wasn't explicitly asked for.
   let confirmArmed = false;
   $('tokenButton').addEventListener('click', async () => {
+    if (hasToken === null) return;
     if (hasToken && !confirmArmed) {
       confirmArmed = true;
       $('tokenButton').textContent = 'Tap again to replace it';
-      setTimeout(() => { confirmArmed = false; $('tokenButton').textContent = 'Make a new token'; }, 5000);
+      setTimeout(() => { if (confirmArmed) { confirmArmed = false; $('tokenButton').textContent = 'Make a new token'; } }, 5000);
       return;
     }
+    const replace = hasToken;
     confirmArmed = false;
+    $('tokenButton').disabled = true;
     try {
-      const { token, intakeUrl } = await api('POST', 'api/token', {});
+      const { token, intakeUrl } = await api('POST', 'api/token', replace ? { replace: true } : {});
       $('intakeUrl').value = new URL(intakeUrl, location.href).href;
       $('tokenValue').value = token;
       $('tokenBox').hidden = false;
       hasToken = true;
       $('tokenButton').textContent = 'Make a new token';
       banner('');
+      $('tokenWarn').focus();
     } catch (error) {
-      banner(error.message);
+      banner(error.code === 'token_exists' ? 'You already have a token. Tap "Make a new token" twice to replace it.' : error.message);
+      if (error.code === 'token_exists') { hasToken = true; $('tokenButton').textContent = 'Make a new token'; }
+    } finally {
+      $('tokenButton').disabled = false;
     }
   });
   document.querySelectorAll('[data-copy]').forEach((button) => {

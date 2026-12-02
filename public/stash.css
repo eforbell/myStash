@@ -2,16 +2,16 @@
    the mock-up; heat colors arrive with the heat slice. CSS reflow only, no separate mobile code. */
 :root {
   --bg: #FAF8F4; --surface: #FFFFFF; --surface2: #F0EDE6; --border: #DDD8CC; --border-subtle: #E9E4D6;
-  --text: #1A1A18; --muted: #5C5A52; --dim: #8A877D;
+  --text: #1A1A18; --muted: #5C5A52; --dim: #6F6C62;
   --accent: #1F7F74; --accent-ink: #FFFFFF; --accent-soft: rgba(31, 127, 116, 0.10);
-  --warn: #B7791F; --danger: #B8322A;
+  --warn: #8F5E12; --danger: #B8322A;
   --font: 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #141310; --surface: #1E1D19; --surface2: #262420; --border: #3A382F; --border-subtle: #2C2A24;
-    --text: #EAE6DA; --muted: #A8A399; --dim: #756F62;
+    --text: #EAE6DA; --muted: #A8A399; --dim: #9A958A;
     --accent: #5CC6B8; --accent-ink: #0F1F1D; --accent-soft: rgba(92, 198, 184, 0.14);
     --warn: #F2B33D; --danger: #E5645A;
     color-scheme: dark;
@@ -35,7 +35,7 @@ button { cursor: pointer; }
 .head { display: flex; align-items: center; justify-content: space-between; }
 .head h1 { margin: 0; font-size: 1.6rem; font-weight: 700; letter-spacing: -0.01em; }
 .head h1 span { color: var(--accent); }
-.add { width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1.5rem; font-weight: 700; line-height: 1; }
+.add { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-ink); font-size: 1.5rem; font-weight: 700; line-height: 1; }
 
 .banner { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); }
 .banner.ok { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
@@ -60,13 +60,17 @@ button { cursor: pointer; }
 .token label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); font-weight: 700; margin-top: 6px; }
 .warn { color: var(--warn) !important; font-weight: 600; }
 .copyrow { display: flex; gap: 6px; min-width: 0; }
-.copyrow input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; }
-.copyrow button { border: 0; background: var(--surface2); border-radius: 8px; padding: 0 12px; font-weight: 600; }
+.copyrow { min-height: 44px; }
+.copyrow input { flex: 1; min-width: 0; padding: 10px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px; }
+.copyrow button { border: 0; background: var(--surface2); border-radius: 8px; padding: 0 14px; font-weight: 600; min-width: 64px; }
+.secondary:disabled { opacity: 0.5; cursor: default; }
 .steps { margin: 8px 0 0; padding-left: 1.2em; display: grid; gap: 8px; color: var(--text); font-size: 0.9375rem; }
 .steps code { font-size: 0.85em; background: var(--surface2); padding: 0 4px; border-radius: 4px; overflow-wrap: anywhere; }
 
-.sheet { position: fixed; inset: 0; z-index: 10; display: grid; align-items: end; justify-items: center; background: color-mix(in srgb, var(--bg) 60%, transparent); }
-.sheet-card { width: min(640px, 100%); background: var(--surface); border-radius: 18px 18px 0 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 12px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18); }
+.sheet { border: 0; padding: 0; margin: auto auto 0; width: min(640px, 100%); max-width: 100%; background: transparent; color: inherit; }
+.sheet::backdrop { background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.sheet-error { margin: 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.sheet-card { width: 100%; background: var(--surface); border-radius: 18px 18px 0 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 12px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18); }
 .sheet-bar { display: flex; align-items: center; justify-content: space-between; }
 .sheet-bar h2 { margin: 0; font-size: 1rem; }
 .link { border: 0; background: none; color: var(--accent); font-weight: 600; padding: 6px 2px; }

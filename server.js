@@ -22,7 +22,7 @@ const STATIC = {
   '/stash.css': ['stash.css', 'text/css; charset=utf-8'],
 };
 // The page runs only its own script and style, talks only to MyStash, and is never framed.
-const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 const MAX_BODY = 64 * 1024;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
 const RATE = { windowMs: 60 * 1000, max: 30 };
@@ -171,6 +171,11 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
   // The token route (docs/plan.md, "Intake auth"): answered before the household gate, by token alone. Add-only,
   // and every success is the same receipt: no item id, nothing about whether the URL was already there.
   async function intake(req, res) {
+    // Local mode under Home Base keeps the stash closed (lib/suite-identity.js), and that includes old tokens.
+    if (suite.underHomeBase) {
+      req.resume();
+      throw new HttpError(403, 'needs_household_sign_in', 'MyStash needs household sign-in. Whoever runs Home Base can turn it on.');
+    }
     if ('origin' in req.headers || req.headers['sec-fetch-mode'] === 'navigate') {
       throw new HttpError(403, 'not_for_browsers', "This address is for the Shortcut and the stash command, not browsers.");
     }
@@ -223,8 +228,15 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       req.resume();
       throw new HttpError(415, 'bad_type', 'Send JSON.');
     }
-    req.resume();
+    // Replacing a working token stops the member's Shortcut, so it is done only when asked for in so many words.
+    let body = {};
+    try { body = JSON.parse((await readBody(req, 1024)).toString('utf8') || '{}') || {}; } catch {
+      throw new HttpError(400, 'bad_json', 'That is not valid JSON.');
+    }
     const { token, oldHash, newHash } = await store.change(memberId, (draft) => {
+      if (draft.token && body.replace !== true) {
+        throw new HttpError(409, 'token_exists', 'You already have a stash token. Replacing it stops your current Shortcut.');
+      }
       const old = draft.token ? draft.token.hash : null;
       const issued = issueToken(draft, { now: now() });
       return { token: issued, oldHash: old, newHash: draft.token.hash };

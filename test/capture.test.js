@@ -88,6 +88,9 @@ test('text with exactly one URL is that URL; other text is a note', () => {
   assert.deepEqual(s.items[1].work, {});
   capture(s, { text: 'https://example.com/a and https://example.com/b' }, { now: T0, idFactory: ids });
   assert.equal(s.items[2].kind, 'note', 'two URLs: kept as a note, nothing guessed');
+  capture(s, { text: 'Great read https://example.com/c\nhttps://example.com/c?utm_source=x' }, { now: T0, idFactory: ids });
+  assert.equal(s.items[3].kind, 'link', 'the same link twice (caption plus URL) is that link');
+  assert.equal(s.items[3].canonicalUrl, 'https://example.com/c');
 });
 
 test('notes are never deduplicated', () => {
