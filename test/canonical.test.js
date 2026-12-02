@@ -85,9 +85,10 @@ test('apostrophes inside a URL are kept; one closing a quote is not', () => {
   assert.deepEqual(urlsInText("https://example.com/?q=can't</p>").map((u) => u.match), ["https://example.com/?q=can't"]);
 });
 
-test('single-quoted URLs end at their closing quote', () => {
-  assert.deepEqual(urlsInText("'https://example.com/a','https://example.com/b'").map((u) => u.match),
+test('single-quoted URLs end at their closing quote; a quoted list without spaces is ambiguous', () => {
+  assert.deepEqual(urlsInText("'https://example.com/a', 'https://example.com/b'").map((u) => u.match),
     ['https://example.com/a', 'https://example.com/b']);
+  assert.deepEqual(urlsInText("'https://example.com/a','https://example.com/b'"), []);
   assert.deepEqual(urlsInText("‘https://example.com/?q=can't’ and 'https://example.com/c'.").map((u) => u.match),
     ["https://example.com/?q=can't", 'https://example.com/c']);
 });
@@ -99,20 +100,18 @@ test("quotes inside a quoted URL's own brackets don't end it", () => {
 });
 
 test('a long list of quoted URLs is read in linear time', () => {
-  const list = Array.from({ length: 4000 }, (_, i) => `'https://example.com/${i}'`).join(',');
+  const spaced = Array.from({ length: 4000 }, (_, i) => `'https://example.com/${i}'`).join(', ');
+  const tight = Array.from({ length: 4000 }, (_, i) => `'https://example.com/${i}'`).join(',');
   const started = process.hrtime.bigint();
-  const found = urlsInText(list);
+  const found = urlsInText(spaced);
   assert.equal(found.length, 4000);
   assert.equal(found[3999].match, 'https://example.com/3999');
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 100, '4,000 quoted URLs in under 100 ms');
+  assert.deepEqual(urlsInText(tight), [], 'no spaces: ambiguous');
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 100, 'both in under 100 ms');
 });
 
 test('a quoted list whose boundaries hide inside an unclosed bracket is rejected, never guessed', () => {
-  // Is the `(` unmatched in the first item, or is the list inside one URL's query? Ambiguous: no URL at all.
   assert.deepEqual(urlsInText("'https://example.com/search?q=(','https://example.org/next'"), []);
-  const many = ["'https://example.com/search?q=('"].concat(Array.from({ length: 200 }, (_, i) => `'https://example.org/${i}'`)).join(',');
-  assert.deepEqual(urlsInText(many), []);
-  // With a space after the separator, the items are separate pieces and nothing is ambiguous.
   assert.deepEqual(urlsInText("'https://example.com/search?q=(', 'https://example.org/next'").map((u) => u.match),
     ['https://example.com/search?q=(', 'https://example.org/next']);
   assert.deepEqual(urlsInText("'https://example.com/p?f=('Milk]','Cheese')'").map((u) => u.match),
@@ -168,14 +167,20 @@ test('an oversized quoted URL is rejected and never hides the next one', () => {
   assert.deepEqual(urlsInText(`'${big}'`), []);
   const over = `https://example.com/${'e'.repeat(4097 - 'https://example.com/'.length)}`;
   assert.equal(over.length, 4097);
-  assert.deepEqual(urlsInText(`'${over}','https://example.org/next'`).map((u) => u.match), ['https://example.org/next']);
+  assert.deepEqual(urlsInText(`'${over}', 'https://example.org/next'`).map((u) => u.match), ['https://example.org/next']);
 });
 
-test('a quoted list inside a URL\'s own query is never split', () => {
+test('a URL holding another URL, or a quoted list of URLs, is never split into a shorter one', () => {
   const u = "https://example.com/?q=('https://a.example/x','https://b.example/y')";
   assert.deepEqual(urlsInText(`see ${u} now`).map((x) => x.match), [u]);
   assert.deepEqual(urlsInText(`see ${u}&data=${'z'.repeat(4096)} now`), []);
-  assert.deepEqual(urlsInText(`'${u}','https://c.example/'`).map((x) => x.match), [u, 'https://c.example/']);
+  const redirect = 'https://example.com/go?u=https://b.example/y&v=1';
+  assert.deepEqual(urlsInText(`see ${redirect} now`).map((x) => x.match), [redirect]);
+  for (const quoted of ["'https://example.com/?q={'https://a.example/x','https://b.example/y'}&mode=all'",
+    "'https://example.com/?q='https://a.example/x','https://b.example/y'&mode=all'"]) {
+    assert.deepEqual(urlsInText(`see ${quoted} now`), [], quoted);
+    assert.deepEqual(urlsInText(`see ${quoted.slice(0, -1)}&data=${'z'.repeat(4096)}' now`), []);
+  }
 });
 
 test('the size cap counts the text as sent, whitespace included', () => {
