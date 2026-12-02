@@ -211,8 +211,8 @@ test("a new member's directories are made durable before the first commit counts
     fsyncSync: (fd) => { if (fs.fstatSync(fd).isDirectory()) synced.push(path.relative(root, paths.get(fd)) || '.'); return fs.fsyncSync(fd); },
   };
   await createStore({ root, fsImpl }).change('sam', (s) => { s.counts.n = 1; });
-  // The parent of the root and of every directory below it (live, members, sam), then sam itself after the rename.
-  assert.deepEqual(synced, ['..', '.', 'live', path.join('live', 'members'), path.join('live', 'members', 'sam')]);
+  // The parent of every directory below the root (live, members, sam), then sam itself after the rename.
+  assert.deepEqual(synced, ['.', 'live', path.join('live', 'members'), path.join('live', 'members', 'sam')]);
 });
 
 test('while the directory still cannot sync, the member stays out of service, retries included', async (t) => {
@@ -286,9 +286,8 @@ test('a failed cleanup never hides the write error', async (t) => {
   assert.match(error.cleanupError.message, /rm failed/);
 });
 
-test('a parent sync that failed is retried on the next commit, and a missing root is created', async (t) => {
-  const base = tempRoot(t);
-  const root = path.join(base, 'not', 'yet');
+test('a parent sync that failed is retried on the next commit', async (t) => {
+  const root = tempRoot(t);
   const paths = new Map();
   let failFor = null;
   const synced = [];
@@ -299,7 +298,7 @@ test('a parent sync that failed is retried on the next commit, and a missing roo
       const p = paths.get(fd);
       if (fs.fstatSync(fd).isDirectory()) {
         if (p === failFor) throw new Error('EIO');
-        synced.push(path.relative(base, p) || '.');
+        synced.push(path.relative(root, p) || '.');
       }
       return fs.fsyncSync(fd);
     },
@@ -310,8 +309,21 @@ test('a parent sync that failed is retried on the next commit, and a missing roo
   failFor = null;
   synced.length = 0;
   await store.change('sam', (s) => { s.counts.n = 1; });
-  assert.ok(synced.includes(path.join('not', 'yet', 'live')), 'the failed sync is done on the retry');
+  assert.ok(synced.includes('live'), 'the failed sync is done on the retry');
   assert.equal(createStore({ root }).read('sam').counts.n, 1);
+});
+
+test('the root must already exist, and nothing above it is opened', async (t) => {
+  const base = tempRoot(t);
+  assert.throws(() => createStore({ root: path.join(base, 'missing') }), /must already exist/);
+  fs.writeFileSync(path.join(base, 'file'), 'x');
+  assert.throws(() => createStore({ root: path.join(base, 'file') }), /not a directory/);
+  // A provisioned root whose parent can't be opened for reading still works: the root is the boundary.
+  const root = path.join(base, 'root');
+  fs.mkdirSync(root);
+  const fsImpl = { ...fs, openSync: (p, ...rest) => { if (p === base) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; } return fs.openSync(p, ...rest); } };
+  await createStore({ root, fsImpl }).change('sam', (s) => { s.counts.n = 1; });
+  assert.equal(createStore({ root, fsImpl }).read('sam').counts.n, 1);
 });
 
 test('after a restart, an existing stash is served only once its directory syncs', async (t) => {
@@ -351,6 +363,15 @@ test('loadAll reports a stash it cannot read, and cleans a first write that neve
   assert.deepEqual(createStore({ root }).loadAll(), ['sam']);
   assert.deepEqual(fs.readdirSync(orphanDir), []);
 
-  const denied = { ...fs, lstatSync: (p, ...rest) => { if (String(p).endsWith(path.join('sam', 'stash.json'))) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; } return fs.lstatSync(p, ...rest); } };
+  const denied = { ...fs, statSync: (p, ...rest) => { if (String(p).endsWith(path.join('sam', 'stash.json'))) { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; } return fs.statSync(p, ...rest); } };
   assert.throws(() => createStore({ root, fsImpl: denied }).loadAll(), { code: 'EACCES' });
+});
+
+test('loadAll skips a dangling stash link', async (t) => {
+  const root = tempRoot(t);
+  await createStore({ root }).change('sam', (s) => { s.counts.n = 1; });
+  const dir = path.join(root, 'live', 'members', 'riley');
+  fs.mkdirSync(dir);
+  fs.symlinkSync(path.join(root, 'nowhere.json'), path.join(dir, 'stash.json'));
+  assert.deepEqual(createStore({ root }).loadAll(), ['sam']);
 });

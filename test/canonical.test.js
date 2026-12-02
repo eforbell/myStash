@@ -77,3 +77,10 @@ test('a long run of brackets is trimmed in linear time', () => {
   assert.deepEqual(urlsInText(text).map((u) => u.match), ['https://example.com/']);
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 50, 'trimming 20,000 brackets takes under 50 ms');
 });
+
+test('apostrophes inside a URL are kept; one closing a quote is not', () => {
+  assert.deepEqual(urlsInText("https://example.com/?q=can't").map((u) => u.match), ["https://example.com/?q=can't"]);
+  assert.deepEqual(urlsInText("https://example.com/rock'n'roll").map((u) => u.match), ["https://example.com/rock'n'roll"]);
+  assert.deepEqual(urlsInText("he said 'https://example.com/?q=can't' twice").map((u) => u.match), ["https://example.com/?q=can't"]);
+  assert.deepEqual(urlsInText("https://example.com/?q=can't</p>").map((u) => u.match), ["https://example.com/?q=can't"]);
+});
