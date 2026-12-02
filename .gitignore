@@ -1,0 +1,9 @@
+# Runtime data (docs/plan.md, "Storage"): never committed.
+data/
+# Local evaluation sets and backlog exports: never committed.
+eval/
+.env
+node_modules
+.omc/
+.omx/
+.DS_Store
