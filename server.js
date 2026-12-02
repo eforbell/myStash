@@ -8,6 +8,7 @@ const http = require('http');
 const path = require('path');
 
 const { capture, CaptureError } = require('./lib/capture');
+const { createPublisher } = require('./lib/publish');
 const { describe, listen } = require('./lib/listen');
 const { createStore, unchanged } = require('./lib/store');
 const { LOCAL_MEMBER, createSuiteIdentity } = require('./lib/suite-identity');
@@ -133,7 +134,8 @@ function publicItem(item) {
 
 // createApp({ store, suite, publicUrl, now }) → { init, handle }. init() loads every member and indexes their
 // tokens; handle(req, res) is the request handler.
-function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () => Date.now() }) {
+// onTokenChange(), if given, is told after a token is issued or replaced (a snapshot is published at once).
+function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () => Date.now(), onTokenChange = null }) {
   const tokenIndex = new Map();      // token hash → memberId
   const rate = new Map();            // token hash → { start, count }
   const base = new URL(publicUrl, 'http://stash.invalid/');
@@ -243,6 +245,7 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     });
     if (oldHash) tokenIndex.delete(oldHash);
     tokenIndex.set(newHash, memberId);
+    if (onTokenChange) onTokenChange();
     sendJson(res, 201, { token, intakeUrl });
   }
 
@@ -301,11 +304,21 @@ function main() {
   loadEnvFile(path.join(__dirname, '.env'));
   const env = process.env;
   const root = path.resolve(env.MY_STASH_DATA || __dirname);
-  const store = createStore({ root });
   const suite = createSuiteIdentity(env);
   const timeZone = householdTimeZone(env.HOUSEHOLD_TIMEZONE);
-  const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', timeZone });
+  let publisher = null;
+  const store = createStore({ root, onCommit: () => publisher && publisher.noteChange() });
+  publisher = createPublisher({ root, store });
+  // Before anything loads: was history/ restored from a backup? (docs/plan.md, "Backups")
+  const start = publisher.checkAtStartup();
+  if (start.outcome === 'restored') console.log(`MyStash: restored from backup ${start.from}; stash tokens were cleared, so members set up their Shortcut again`);
+  const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', timeZone, onTokenChange: () => publisher.publishNow() });
   app.init();
+  // A first snapshot at once on a fresh install. After a normal restart, changes made just before the stop may not
+  // be published yet, so one is scheduled. (A restore has already adopted the restored snapshot as ours.)
+  if (start.outcome === 'none') publisher.publishNow();
+  else if (start.outcome === 'ours') publisher.noteChange();
+  publisher.startHourly();
   const server = http.createServer(app.handle);
   listen(server, { env, defaultPort: 3015 }, (target) => {
     console.log(`MyStash listening on ${describe(target)} (${suite.mode} identity)`);
