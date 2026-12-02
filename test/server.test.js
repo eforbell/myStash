@@ -79,7 +79,7 @@ test('local mode: issue a token, stash by token, and list it', async (t) => {
 
     const list = await call('GET', '/api/items');
     assert.equal(list.json.items.length, 1);
-    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['capturedAt', 'category', 'description', 'id', 'kind', 'priority', 'reshares', 'sharedText', 'site', 'title', 'url']);
+    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['band', 'capturedAt', 'category', 'description', 'heat', 'id', 'kind', 'pinned', 'priority', 'reason', 'reshares', 'sharedText', 'site', 'title', 'url']);
     assert.equal(list.json.items[0].url, 'https://example.com/a?utm_source=x');
     assert.equal(list.json.items[0].priority, 'week');
     assert.ok(list.json.token.issuedAt);
@@ -439,4 +439,103 @@ test('the made Shortcut: share-sheet links and text, a wired menu, a form post w
   assert.equal(value.WFWorkflowActionParameters.WFInput.Value.OutputUUID, p.UUID);
   assert.equal(notify.WFWorkflowActionParameters.WFNotificationActionBody.Value.attachmentsByRange['{0, 1}'].OutputUUID, value.WFWorkflowActionParameters.UUID);
   assert.match(plist(wf), /^<\?xml[\s\S]*<key>WFWorkflowActions<\/key>/);
+});
+
+test('items come hottest first with a reason; jettison, restore, pin and priority work, and count this month', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  await withApp(t, { now: () => clock }, async ({ call }) => {
+    const add = (body) => call('POST', '/api/items', { 'content-type': 'application/json' }, json(body));
+    await add({ url: 'https://example.com/someday', priority: 'someday' });
+    clock += 1000;
+    await add({ url: 'https://example.com/today', priority: 'today' });
+    clock += 1000;
+    await add({ text: 'a note' });
+    let list = (await call('GET', '/api/items')).json;
+    // Equal heat (someday and the note): the newer one first.
+    assert.deepEqual(list.items.map((i) => i.url || i.sharedText), ['https://example.com/today', 'a note', 'https://example.com/someday']);
+    assert.equal(list.items[0].band, 'warm');
+    assert.match(list.items[0].reason, /^Warm — you said today, just now$/);
+    assert.equal(list.items[1].band, 'cool');
+    assert.match(list.items[1].reason, /no rush, stashed just now/);
+    assert.deepEqual(list.month, { added: 3, done: 0, overboard: 0 });
+
+    const act = (id, action, body) => call('POST', `/api/items/${id}/${action}`, { 'content-type': 'application/json' }, json(body));
+    const [today, note, someday] = list.items;
+    assert.equal((await act(today.id, 'jettison', { how: 'done' })).json.item.how, 'done');
+    await act(note.id, 'jettison', { how: 'overboard' });
+    list = (await call('GET', '/api/items')).json;
+    assert.deepEqual(list.items.map((i) => i.id), [someday.id]);
+    assert.deepEqual(list.locker.map((i) => i.id), [note.id, today.id]);
+    assert.deepEqual(list.month, { added: 3, done: 1, overboard: 1 });
+
+    await act(note.id, 'restore', {});
+    assert.equal((await call('GET', '/api/items')).json.month.overboard, 0, 'an undo takes it back off the count');
+    // An undo puts the heat back exactly; a restore days later starts at the baseline.
+    await act(today.id, 'restore', {});
+    assert.equal((await call('GET', '/api/items')).json.items.find((i) => i.id === today.id).band, 'warm');
+    await act(today.id, 'jettison', { how: 'done' });
+    clock += 2 * 24 * 60 * 60 * 1000;
+    const later = (await act(today.id, 'restore', {})).json.item;
+    assert.equal(later.heat, 0.7, 'restarted at today\'s baseline');
+    clock -= 2 * 24 * 60 * 60 * 1000;
+    const pinned = (await act(someday.id, 'pin', { pinned: true })).json.item;
+    assert.equal(pinned.pinned, true);
+    const raised = (await act(someday.id, 'priority', { priority: 'today' })).json.item;
+    assert.equal(raised.priority, 'today');
+    assert.equal(raised.band, 'warm');
+
+    assert.equal((await act('nosuchitem', 'pin', { pinned: true })).status, 404);
+    assert.equal((await act(someday.id, 'jettison', { how: 'maybe' })).json.code, 'bad_how');
+    assert.equal((await act(someday.id, 'priority', { priority: 'soon' })).json.code, 'bad_priority');
+    assert.equal((await call('POST', `/api/items/${someday.id}/pin`, { 'content-type': 'text/plain' }, 'x')).status, 415);
+
+    // The Locker keeps items 30 days.
+    clock += 31 * 24 * 60 * 60 * 1000;
+    list = (await call('GET', '/api/items')).json;
+    assert.deepEqual(list.locker, [], 'purged after 30 days');
+  });
+});
+
+test('review fixes: priority restarts only on a real change; Locker items refused; expired restores refused; band agrees with heat', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  await withApp(t, { now: () => clock }, async ({ call, store }) => {
+    await call('POST', '/api/items', { 'content-type': 'application/json' }, json({ url: 'https://example.com/old', priority: 'someday' }));
+    const id = store.read('local').items[0].id;
+    const act = (action, body) => call('POST', `/api/items/${id}/${action}`, { 'content-type': 'application/json' }, json(body));
+    clock += 70 * 24 * 60 * 60 * 1000;
+    const before = store.read('local').items[0].heatEpoch;
+    await act('priority', { priority: null });          // someday → no rush: the same clock
+    await act('priority', { priority: 'someday' });     // and back: still the same clock
+    assert.equal(store.read('local').items[0].heatEpoch, before, 'no restart without a change of effective priority');
+    assert.equal((await act('priority', {})).json.code, 'bad_priority', 'an empty body never clears a priority');
+    await act('jettison', { how: 'done' });
+    assert.equal((await act('pin', { pinned: true })).status, 409);
+    assert.equal((await act('priority', { priority: 'today' })).json.code, 'in_locker');
+    clock += 31 * 24 * 60 * 60 * 1000;
+    assert.equal((await act('restore', {})).status, 404, 'gone after 30 days, even before a list purges it');
+  });
+  const { heatOf } = require('../lib/heat');
+  // At the edge the band follows the rounded heat.
+  const at = Date.parse('2026-12-01T00:00:00Z');
+  const week = { priority: 'week', capturedAt: new Date(at).toISOString(), heatEpoch: new Date(at).toISOString(), epochHeat: null };
+  const toEdge = ((0.75 - 0.4) / 0.6) * 7 * 24 * 60 * 60 * 1000;
+  const h = heatOf(week, at + toEdge - 1);
+  assert.equal(h.heat >= 0.75, h.band === 'hot', `heat ${h.heat} and band ${h.band} agree`);
+});
+
+test('undo across a month end takes the jettison off the month it was counted in; a reshare restore does too', async (t) => {
+  const { capture } = require('../lib/capture');
+  const items = require('../lib/items');
+  const s = { format: 1, memberId: 'sam', version: 0, items: [], idempotency: {}, pendingCancels: [], token: null, settings: {}, counts: {} };
+  const t1 = Date.parse('2026-11-30T23:50:00Z');
+  capture(s, { url: 'https://example.com/a' }, { now: t1 });
+  items.jettison(s, s.items[0].id, 'done', { now: t1 });
+  assert.equal(s.counts['2026-11'].done, 1);
+  items.restore(s, s.items[0].id, { now: t1 + 20 * 60 * 1000 });   // 00:10 on December 1
+  assert.equal(s.counts['2026-11'].done, 0);
+  items.jettison(s, s.items[0].id, 'overboard', { now: t1 + 30 * 60 * 1000 });
+  capture(s, { url: 'https://example.com/a' }, { now: t1 + 40 * 60 * 1000 });
+  assert.equal(s.items[0].state, 'stashed');
+  assert.equal(s.counts['2026-12'].overboard, 0, 'a restore by resharing takes it off the count too');
+  assert.equal(s.items[0].heatBefore, undefined);
 });

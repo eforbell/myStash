@@ -1,10 +1,9 @@
 'use strict';
 
-// MyStash, slice 1d: list the stash, add a link or note, and set up the Shortcut. Every write is JSON from this page
+// MyStash: the Heat list, item actions, adding, and the Shortcut setup. Every write is JSON from this page
 // (the household gate checks its origin). All text goes in with textContent: nothing from the stash is ever HTML.
 (function () {
   const $ = (id) => document.getElementById(id);
-  const PRIORITY = { today: 'Today', week: 'This week', someday: 'Someday' };
 
   // A random key, in secure contexts and plain-http development alike.
   function randomKey() {
@@ -68,51 +67,274 @@
     return span;
   }
 
+  const BANDS = [
+    { id: 'hot', name: 'Hot', open: true },
+    { id: 'warm', name: 'Warm', open: true },
+    { id: 'cool', name: 'Cooling', open: false },
+    { id: 'adrift', name: 'Adrift', open: false },
+  ];
+  const bandOpen = Object.fromEntries(BANDS.map((b) => [b.id, b.open]));
+  let current = { items: [], locker: [] };
+  let flashId = null;
+
+  const isLink = (item) => item.kind === 'link' && /^https?:\/\//i.test(item.url || '');
+  const why = (item) => String(item.reason || '').split(' — ').slice(1).join(' — ');
+
+  // One row: heat stripe, title, a line of description, then site · reason and chips. Swipe left for Done or
+  // Overboard, right to pin; ⋯ opens every action. Tapping opens the link (or the sheet, for a note).
   function row(item) {
-    const li = document.createElement('li');
-    li.className = 'item';
-    const isLink = item.kind === 'link' && /^https?:\/\//i.test(item.url || '');
-    const body = document.createElement(isLink ? 'a' : 'div');
-    if (isLink) {
-      body.href = item.url;
-      body.target = '_blank';
-      body.rel = 'noopener noreferrer';
-    } else {
-      body.className = 'note';
-    }
+    const wrap = document.createElement('li');
+    wrap.className = 'rowwrap';
+    const pinback = document.createElement('div');
+    pinback.className = 'pinback';
+    pinback.setAttribute('aria-hidden', 'true');
+    pinback.textContent = item.pinned ? 'Unpin' : 'Pin';
+    const tray = document.createElement('div');
+    tray.className = 'tray';
+    const done = document.createElement('button');
+    done.type = 'button'; done.className = 't-done'; done.textContent = 'Done'; done.tabIndex = -1;
+    const over = document.createElement('button');
+    over.type = 'button'; over.className = 't-over'; over.textContent = 'Overboard'; over.tabIndex = -1;
+    tray.append(done, over);
+
+    const rowEl = document.createElement('div');
+    rowEl.className = `row b-${item.band}${item.id === flashId ? ' flash' : ''}`;
+    const stripe = document.createElement('span');
+    stripe.className = 'stripe';
+    const main = document.createElement(isLink(item) ? 'a' : 'div');
+    main.className = 'row-main';
+    if (isLink(item)) { main.href = item.url; main.target = '_blank'; main.rel = 'noopener noreferrer'; main.draggable = false; }
     const title = document.createElement('span');
     title.className = 'title';
     title.textContent = heading(item);
-    body.append(title);
+    main.append(title);
     if (item.description && item.kind === 'link') {
       const desc = document.createElement('span');
       desc.className = 'desc';
       desc.textContent = item.description;
-      body.append(desc);
+      main.append(desc);
     }
     const meta = document.createElement('span');
     meta.className = 'meta';
     // Always the real host: a site's own name is set by the page and could claim anything.
-    const bits = [isLink ? site(item.url) : 'Note', ago(item.capturedAt)].filter(Boolean);
-    meta.append(document.createTextNode(bits.join(' · ')));
-    if (item.priority) meta.append(chip(PRIORITY[item.priority] || item.priority, 'prio'));
-    if (item.category && item.category !== 'unsorted') meta.append(chip(item.category));
+    const where = isLink(item) ? site(item.url) : 'Note';
+    const reason = document.createElement('span');
+    reason.className = 'reason';
+    reason.textContent = `${where} · ${why(item)}`;
+    meta.append(reason);
+    if (item.pinned) meta.append(chip('pinned', 'pin'));
     if (item.reshares) meta.append(chip(`shared ${item.reshares + 1}×`));
-    body.append(meta);
-    li.append(body);
-    return li;
+    main.append(meta);
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'more';
+    more.textContent = '⋯';
+    more.setAttribute('aria-label', `More for ${heading(item)}`);
+    more.dataset.id = item.id;
+    rowEl.append(stripe, main, more);
+    wrap.append(pinback, tray, rowEl);
+
+    more.addEventListener('click', () => openItem(item));
+    if (!isLink(item)) main.addEventListener('click', () => openItem(item));
+    done.addEventListener('click', () => jettison(item, 'done'));
+    over.addEventListener('click', () => jettison(item, 'overboard'));
+    swipe(rowEl, main, item);
+    return wrap;
+  }
+
+  // Swipe gestures (touch or pen; a mouse uses ⋯). A tap stays a tap.
+  function swipe(rowEl, main, item) {
+    let x0 = 0; let y0 = 0; let dx = 0; let dragging = false; let down = false; let open = false;
+    const set = (px) => { rowEl.style.transform = px ? `translateX(${px}px)` : ''; };
+    rowEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' || e.target.closest('button')) return;
+      down = true; dragging = false; x0 = e.clientX; y0 = e.clientY; dx = 0;
+    });
+    rowEl.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const mx = e.clientX - x0; const my = e.clientY - y0;
+      if (!dragging && Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my)) { dragging = true; rowEl.classList.add('dragging'); try { rowEl.setPointerCapture(e.pointerId); } catch { /* fine */ } }
+      if (dragging) { dx = mx; set(Math.max(-178, Math.min(110, (open ? -168 : 0) + dx))); }
+    });
+    const end = () => {
+      if (!down) return;
+      down = false;
+      rowEl.classList.remove('dragging');
+      if (!dragging) return;
+      const pos = (open ? -168 : 0) + dx;
+      if (pos < -70) { open = true; set(-168); } else { open = false; set(0); if (pos > 80) pinToggle(item); }
+      rowEl.parentElement.classList.toggle('swiped', open);
+      setTimeout(() => { dragging = false; }, 0);
+    };
+    rowEl.addEventListener('pointerup', end);
+    rowEl.addEventListener('pointercancel', () => { down = false; dragging = false; open = false; rowEl.classList.remove('dragging'); set(0); });
+    // A drag must not also follow the link (or open a note's sheet); a tap on an open row only closes it.
+    main.addEventListener('click', (e) => {
+      if (dragging) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (open) { e.preventDefault(); e.stopImmediatePropagation(); open = false; set(0); rowEl.parentElement.classList.remove('swiped'); }
+    }, true);
+  }
+
+  // After a re-render, keyboard focus goes back to the item's ⋯, or to the next row's if it left the list.
+  let focusAfter = null;
+  function restoreFocus(order) {
+    if (!focusAfter) return;
+    const want = focusAfter;
+    focusAfter = null;
+    const ids = order.map((i) => i.id);
+    let target = document.querySelector(`.more[data-id="${CSS.escape(want.id)}"]`);
+    if (!target && want.index >= 0) {
+      const next = ids[Math.min(want.index, ids.length - 1)];
+      if (next) target = document.querySelector(`.more[data-id="${CSS.escape(next)}"]`);
+    }
+    if (target) target.focus();
+  }
+
+  function render() {
+    const { items, locker, month } = current;
+    // A new or restored item's band opens, so it isn't hidden in a collapsed one.
+    const shown = flashId && items.find((i) => i.id === flashId);
+    if (shown) bandOpen[shown.band] = true;
+    const host = $('bands');
+    host.replaceChildren();
+    for (const band of BANDS) {
+      const inBand = items.filter((i) => i.band === band.id);
+      if (!inBand.length) continue;
+      const details = document.createElement('details');
+      details.className = `band b-${band.id}`;
+      details.open = bandOpen[band.id];
+      details.addEventListener('toggle', () => { bandOpen[band.id] = details.open; });
+      const summary = document.createElement('summary');
+      const dot = document.createElement('span');
+      dot.className = 'bdot';
+      const name = document.createElement('span');
+      name.textContent = band.name;
+      const count = document.createElement('span');
+      count.className = 'count';
+      count.textContent = `· ${inBand.length}`;
+      const chev = document.createElement('span');
+      chev.className = 'chev';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.textContent = '›';
+      summary.append(dot, name, count, chev);
+      const list = document.createElement('ul');
+      list.setAttribute('role', 'list');
+      list.append(...inBand.map(row));
+      details.append(summary, list);
+      host.append(details);
+    }
+    $('empty').hidden = items.length > 0;
+    $('hint').hidden = items.length === 0;
+    $('month').textContent = month && (month.added || month.done || month.overboard)
+      ? `This month: ${month.done} done · ${month.overboard} overboard · ${month.added} new` : '';
+    $('lockerBox').hidden = !locker.length;
+    $('lockerTitle').textContent = `Locker · ${current.lockerTotal ?? locker.length}`;
+    $('locker').replaceChildren(...locker.map((item) => {
+      const li = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${item.how === 'done' ? '✓' : '⚓'} ${heading(item)}`;
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'link';
+      back.textContent = 'Restore';
+      back.addEventListener('click', () => act(item, 'restore', {}, 'Back in your stash.'));
+      li.append(label, back);
+      return li;
+    }));
+    flashId = null;
+    restoreFocus(items);
+  }
+
+  // Item actions.
+  let toastTimer = null;
+  function toast(text, undo) {
+    $('toastText').textContent = text;
+    $('toastUndo').hidden = !undo;
+    $('toastUndo').onclick = undo ? () => { $('toast').hidden = true; undo(); } : null;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+  }
+  async function act(item, action, body, done) {
+    const order = current.items.map((i) => i.id);
+    const sheetOpen = $('itemSheet').open;
+    try {
+      const { item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/${action}`, body);
+      flashId = action === 'restore' ? changed.id : null;
+      if (document.activeElement && document.activeElement !== document.body) focusAfter = { id: item.id, index: order.indexOf(item.id) };
+      if (done) toast(done);
+      await load();
+      return changed;
+    } catch (error) {
+      // Behind an open sheet the toast can't be seen: the error goes in the sheet.
+      if (sheetOpen && $('itemSheet').open) { $('itemError').textContent = error.message; $('itemError').hidden = false; } else toast(error.message);
+      return null;
+    }
+  }
+  async function jettison(item, how) {
+    if ($('itemSheet').open) $('itemSheet').close();
+    const changed = await act(item, 'jettison', { how });
+    if (changed) toast(how === 'done' ? 'Done. In the Locker for 30 days.' : 'Overboard. In the Locker for 30 days.', () => act(item, 'restore', {}, 'Back in your stash.'));
+  }
+  async function pinToggle(item) {
+    await act(item, 'pin', { pinned: !item.pinned }, item.pinned ? 'Unpinned.' : 'Pinned: it stays warm.');
+  }
+
+  // The item sheet: every action, plus priority.
+  let sheetItem = null;
+  function openItem(item) {
+    sheetItem = item;
+    const sheet = $('itemSheet');
+    sheet.className = `sheet b-${item.band}`;
+    $('itemTitle').textContent = heading(item);
+    $('itemReason').textContent = item.reason || '';
+    $('itemOpen').hidden = !isLink(item);
+    if (isLink(item)) $('itemOpen').href = item.url;
+    $('itemPin').textContent = item.pinned ? 'Unpin' : 'Pin';
+    $('itemPin').setAttribute('aria-pressed', String(Boolean(item.pinned)));
+    for (const radio of document.querySelectorAll('input[name="itemPrio"]')) radio.checked = radio.value === (item.priority || '');
+    $('itemError').hidden = true;
+    focusAfter = { id: item.id, index: current.items.findIndex((i) => i.id === item.id) };
+    sheet.showModal();
+  }
+  $('itemClose').addEventListener('click', () => $('itemSheet').close());
+  $('itemSheet').addEventListener('close', () => { if (focusAfter) restoreFocus(current.items); });
+  $('itemSheet').addEventListener('click', (e) => { if (e.target === $('itemSheet')) $('itemSheet').close(); });
+  $('itemDone').addEventListener('click', () => jettison(sheetItem, 'done'));
+  $('itemOver').addEventListener('click', () => jettison(sheetItem, 'overboard'));
+  $('itemPin').addEventListener('click', async () => { $('itemSheet').close(); await pinToggle(sheetItem); });
+  // A priority is saved on a click or Enter, never on arrow keys alone (moving through the choices saves nothing).
+  async function choosePriority(radio) {
+    const previous = sheetItem.priority || '';
+    if (radio.value === previous) { $('itemSheet').close(); return; }
+    const changed = await act(sheetItem, 'priority', { priority: radio.value || null }, 'Priority set.');
+    if (changed) $('itemSheet').close();
+    else for (const r of document.querySelectorAll('input[name="itemPrio"]')) r.checked = r.value === previous;
+  }
+  // Arrow keys move the checked radio (and fire change): that is browsing, not choosing. A tap, a click, Space or
+  // Enter chooses.
+  let arrowing = false;
+  for (const radio of document.querySelectorAll('input[name="itemPrio"]')) {
+    radio.addEventListener('keydown', (e) => {
+      if (e.key.startsWith('Arrow')) arrowing = true;
+      if (e.key === 'Enter') { e.preventDefault(); radio.checked = true; choosePriority(radio); }
+    });
+    radio.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) setTimeout(() => { arrowing = false; }, 0); });
+    radio.addEventListener('change', () => { if (!arrowing) choosePriority(radio); });
   }
 
   // null until the stash has loaded: the token button does nothing before then.
   let hasToken = null;
+  let setupDecided = false;
 
   async function load() {
     try {
       const data = await api('GET', 'api/items');
-      $('items').replaceChildren(...data.items.map(row));
-      $('empty').hidden = data.items.length > 0;
-      $('count').textContent = data.items.length ? `${data.items.length} stashed` : '';
+      current = data;
+      render();
       hasToken = Boolean(data.token);
+      // Open on the first load only when there is no Shortcut yet; after that it stays as the member left it.
+      if (!setupDecided) { $('setupBox').open = !hasToken; setupDecided = true; }
       $('setupStatus').textContent = hasToken
         ? `Your Shortcut's token was made ${ago(data.token.issuedAt)}. Make a new one only if you lost it: the old one stops working.`
         : 'MyStash shows up in the share sheet through a Shortcut that knows your stash token.';

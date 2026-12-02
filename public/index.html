@@ -16,14 +16,23 @@
 
   <p class="banner" id="banner" role="status" hidden></p>
 
+  <p class="month" id="month"></p>
+
   <section class="list" aria-label="Your stash">
-    <p class="count" id="count"></p>
-    <ul id="items" role="list"></ul>
+    <div id="bands"></div>
     <p class="empty" id="empty" hidden>Nothing stashed yet. Share something from your iPhone, or tap <strong>+</strong>.</p>
+    <p class="hint" id="hint" hidden>Tap to open. Swipe left for Done or Overboard, right to pin, or tap ⋯ for everything.</p>
   </section>
 
-  <section class="setup" aria-labelledby="setupTitle">
-    <h2 id="setupTitle">Share from your iPhone</h2>
+  <details class="locker" id="lockerBox" hidden>
+    <summary id="lockerTitle">Locker</summary>
+    <p class="locker-note">Jettisoned items wait here 30 days, then they're gone.</p>
+    <ul id="locker" role="list"></ul>
+  </details>
+
+  <details class="setup" id="setupBox">
+    <summary><h2 id="setupTitle">Share from your iPhone</h2></summary>
+    <div class="setup-body">
     <p id="setupStatus">MyStash shows up in the share sheet through a Shortcut that knows your stash token.</p>
     <button type="button" class="secondary" id="tokenButton" disabled>Set up the Shortcut</button>
     <div class="token" id="tokenBox" hidden>
@@ -49,8 +58,36 @@
         </ol>
       </details>
     </div>
-  </section>
+    </div>
+  </details>
 </main>
+
+<dialog class="sheet" id="itemSheet" aria-labelledby="itemTitle">
+  <div class="sheet-card">
+    <div class="sheet-bar">
+      <span></span>
+      <h2 id="itemTitle" class="item-sheet-title"></h2>
+      <button type="button" class="link" id="itemClose">Close</button>
+    </div>
+    <p class="item-reason" id="itemReason"></p>
+    <p class="sheet-error" id="itemError" role="alert" hidden></p>
+    <div class="actions">
+      <a class="action open" id="itemOpen" target="_blank" rel="noopener noreferrer">Open</a>
+      <button type="button" class="action done" id="itemDone">Done</button>
+      <button type="button" class="action over" id="itemOver">Overboard</button>
+      <button type="button" class="action" id="itemPin">Pin</button>
+    </div>
+    <fieldset class="chips" id="itemPriority">
+      <legend>When?</legend>
+      <label><input type="radio" name="itemPrio" value="today"><span>Today</span></label>
+      <label><input type="radio" name="itemPrio" value="week"><span>This week</span></label>
+      <label><input type="radio" name="itemPrio" value="someday"><span>Someday</span></label>
+      <label><input type="radio" name="itemPrio" value=""><span>No rush</span></label>
+    </fieldset>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button type="button" id="toastUndo" hidden>Undo</button></div>
 
 <dialog class="sheet" id="addSheet" aria-labelledby="addTitle">
   <form class="sheet-card" id="addForm" method="dialog">

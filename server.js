@@ -1,14 +1,16 @@
 'use strict';
 
-// MyStash server, slice 1c (docs/plan.md, "Build slices"): health, the token route the Shortcut and the CLI post
-// to, the browser's own add and list, and stash-token issuing. Enrichment, heat and the page come in later slices.
+// MyStash server (docs/plan.md): health, the token route the Shortcut and the CLI post to, the page and its API
+// (the Heat list, item actions, stash tokens), background enrichment and published snapshots for backups.
 
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-const { capture, CaptureError } = require('./lib/capture');
+const { capture, CaptureError, monthOf } = require('./lib/capture');
+const { heatOf } = require('./lib/heat');
+const items = require('./lib/items');
 const { createPublisher } = require('./lib/publish');
 const { createFetcher } = require('./lib/fetch');
 const { createEnricher } = require('./lib/worker');
@@ -108,6 +110,7 @@ async function readCapture(req, { formsAllowed = true } = {}) {
 function errorResponse(res, error) {
   if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
   if (error instanceof CaptureError) return sendJson(res, 400, { error: error.message, code: error.code, message: `Not stashed: ${error.message}.` });
+  if (error instanceof items.ItemError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
   // Store failures, and raw filesystem errors (EACCES, EIO, ENOSPC…) from reading a stash.
   if (error && (['unavailable', 'uncertain', 'write_failed', 'corrupt'].includes(error.code) || /^E[A-Z]+$/.test(String(error.code || '')))) {
     const text = "Your stash can't be saved right now. Try again in a minute.";
@@ -132,14 +135,19 @@ function sendStatic(req, res, file, type) {
   return undefined;
 }
 
-// The fields of an item the page needs (nothing internal: no work queue, no epochs).
-function publicItem(item) {
-  return {
+// The fields of an item the page needs (nothing internal: no work queue, no epochs), with its heat now.
+function publicItem(item, at) {
+  const fields = {
     id: item.id, kind: item.kind, url: item.url, sharedText: item.sharedText, title: item.title,
     description: item.description || null, site: item.site || null,
     category: item.category, priority: item.priority, capturedAt: item.capturedAt, reshares: item.reshares,
+    pinned: Boolean(item.pinned),
   };
+  if (item.state === 'locker') return { ...fields, how: item.how, jettisonedAt: item.jettisonedAt };
+  return { ...fields, ...heatOf(item, at) };
 }
+
+const ITEM_ACTION = /^\/api\/items\/([A-Za-z0-9_-]{6,32})\/(jettison|restore|pin|priority)$/;
 
 // createApp({ store, suite, publicUrl, now }) → { init, handle }. init() loads every member and indexes their
 // tokens; handle(req, res) is the request handler.
@@ -261,12 +269,45 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     sendJson(res, 201, { token, intakeUrl });
   }
 
-  function listItems(res, memberId) {
+  // The stash, hottest first, plus the Locker (newest first) and this month's counts. Locker items past 30 days
+  // are purged on the way.
+  async function listItems(res, memberId) {
+    const at = now();
+    if (items.hasExpired(store.read(memberId), at)) await store.change(memberId, (draft) => { items.purgeLocker(draft, at); });
     const state = store.read(memberId);
-    const items = state.items.filter((item) => item.state !== 'locker')
-      .sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : a.capturedAt > b.capturedAt ? -1 : 0))
-      .map(publicItem);
-    sendJson(res, 200, { items, token: state.token ? { issuedAt: state.token.issuedAt } : null });
+    const active = state.items.filter((item) => item.state !== 'locker').map((item) => publicItem(item, at))
+      .sort((a, b) => b.heat - a.heat || (a.capturedAt < b.capturedAt ? 1 : -1));
+    const inLocker = state.items.filter((item) => item.state === 'locker');
+    const locker = inLocker.map((item) => publicItem(item, at)).sort((a, b) => (a.jettisonedAt < b.jettisonedAt ? 1 : -1)).slice(0, 50);
+    const month = state.counts[monthOf(at, timeZone)] || {};
+    sendJson(res, 200, {
+      items: active,
+      locker,
+      lockerTotal: inLocker.length,
+      month: { added: month.added || 0, done: month.done || 0, overboard: month.overboard || 0 },
+      token: state.token ? { issuedAt: state.token.issuedAt } : null,
+    });
+  }
+
+  // POST /api/items/:id/(jettison|restore|pin|priority), JSON. Answers with the item as the page shows it.
+  async function itemAction(req, res, memberId, id, action) {
+    if (!JSON_TYPE.test(String(req.headers['content-type'] || '').toLowerCase())) {
+      req.resume();
+      throw new HttpError(415, 'bad_type', 'Send JSON.');
+    }
+    let body;
+    try { body = JSON.parse((await readBody(req, 1024)).toString('utf8') || '{}') || {}; } catch {
+      throw new HttpError(400, 'bad_json', 'That is not valid JSON.');
+    }
+    const at = now();
+    const item = await store.change(memberId, (draft) => {
+      if (action === 'jettison') return items.jettison(draft, id, body.how, { now: at, timeZone });
+      if (action === 'restore') return items.restore(draft, id, { now: at, timeZone });
+      if (action === 'pin') return items.pin(draft, id, body.pinned);
+      if (!Object.hasOwn(body, 'priority')) throw new HttpError(400, 'bad_priority', 'Send the priority (or null for none).');
+      return items.setPriority(draft, id, body.priority, { now: at });
+    });
+    sendJson(res, 200, { item: publicItem(item, at) });
   }
 
   async function route(req, res) {
@@ -283,6 +324,8 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     if (reading && STATIC[pathname]) return sendStatic(req, res, ...STATIC[pathname]);
     if (!who.memberId) return sendJson(res, 404, { error: 'Not found.', code: 'not_found' });
     if (req.method === 'GET' && pathname === '/api/items') return listItems(res, who.memberId);
+    const action = req.method === 'POST' ? ITEM_ACTION.exec(pathname) : null;
+    if (action) return itemAction(req, res, who.memberId, action[1], action[2]);
     if (req.method === 'POST' && pathname === '/api/items') return addItem(req, res, who.memberId);
     if (req.method === 'POST' && pathname === '/api/token') return replaceToken(req, res, who.memberId);
     return sendJson(res, 404, { error: 'Not found.', code: 'not_found' });
