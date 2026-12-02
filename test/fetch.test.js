@@ -95,3 +95,44 @@ test('a slow site times out', async (t) => {
   const { base, fetcher } = await site(t, () => { /* never answers */ });
   await assert.rejects(fetcher({ requestTimeoutMs: 100, timeoutMs: 300 })(`${base}/`), { code: 'timeout' });
 });
+
+test('a site that trickles its answer is cut off at the overall deadline', async (t) => {
+  const { base, fetcher } = await site(t, (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    const tick = setInterval(() => res.write('x'), 50);
+    res.on('close', () => clearInterval(tick));
+  });
+  const started = Date.now();
+  await assert.rejects(fetcher({ timeoutMs: 400, requestTimeoutMs: 10000 })(`${base}/`), { code: 'timeout' });
+  assert.ok(Date.now() - started < 1500);
+});
+
+test('a compressed answer cut off mid-body fails, never hangs', async (t) => {
+  const { base, fetcher } = await site(t, (req, res) => {
+    // Random bytes don't compress, so 200 bytes really is the middle of the body.
+    const gz = zlib.gzipSync(Buffer.concat([Buffer.from('<title>x</title>'), require('node:crypto').randomBytes(100000)]));
+    res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': gz.length });
+    res.write(gz.subarray(0, 200));
+    setTimeout(() => res.socket.destroy(), 30);
+  });
+  await assert.rejects(fetcher({ timeoutMs: 3000 })(`${base}/`), { code: 'broken' });
+});
+
+test('a redirect\'s body is never read', async (t) => {
+  let sent = 0;
+  const { base, fetcher } = await site(t, (req, res) => {
+    if (req.url === '/hop') {
+      res.writeHead(302, { location: '/end' });
+      const chunk = Buffer.alloc(64 * 1024, 120);
+      const pump = () => { while (res.write(chunk)) { sent += chunk.length; if (sent > 50e6) return res.end(); } res.once('drain', pump); };
+      pump();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<title>end</title>');
+  });
+  const res = await fetcher()(`${base}/hop`);
+  assert.equal(res.body.toString(), '<title>end</title>');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(sent < 10e6, `the redirect body was abandoned (sent ${sent} bytes)`);
+});

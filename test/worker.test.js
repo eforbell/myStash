@@ -105,3 +105,22 @@ test('one fetch at a time per member, and work survives a restart', async (t) =>
   assert.equal(most, 1);
   assert.deepEqual(store.read('sam').items.map((i) => i.title), ['One', 'Two']);
 });
+
+test('a refused address is given up at once, and a stuck fetch frees its slot', async (t) => {
+  const clock = { t: Date.parse('2026-12-02T12:00:00Z') };
+  const { store, enricher, share } = setup(t, {}, { clock });
+  await share('sam', 'http://192.168.1.1/admin');
+  // The fake fetch says "unreachable" for unknown pages; make this one a refusal.
+  const refused = createEnricher({ store, safeFetch: async () => { const e = new Error('inside'); e.code = 'refused_address'; throw e; }, now: () => clock.t, log: { error: () => {} } });
+  refused.scan();
+  await refused.idle();
+  assert.equal(store.read('sam').items[0].enrichment, 'partial');
+  enricher.stop();
+
+  await share('riley', 'https://example.com/slow');
+  const stuck = createEnricher({ store, safeFetch: () => new Promise(() => {}), now: () => clock.t, watchdogMs: 50, log: { error: () => {} } });
+  stuck.scan();
+  await new Promise((r) => setTimeout(r, 150));
+  await stuck.idle();
+  assert.ok(true, 'the slot was freed: idle() returned');
+});

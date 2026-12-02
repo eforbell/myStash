@@ -49,3 +49,24 @@ test('X posts and YouTube videos go through oEmbed', () => {
   assert.deepEqual(video, { title: 'How to cut a mango', description: 'by Kitchen', site: 'YouTube', image: null });
   assert.equal(fromOembed({}, 'video'), null);
 });
+
+test('hostile HTML is read in linear time (no regex backtracking across a page)', () => {
+  const cases = [
+    '<head><meta ' + 'a'.repeat(2e6),
+    '<head>' + '<meta '.repeat(300000),
+    '<head>' + '<meta '.repeat(80000) + '>',
+    '<head '.repeat(300000),
+    '<title>'.repeat(250000),
+    `<head><meta property="og:title" content="${'<'.repeat(4000)}"></head>`,
+  ];
+  for (const html of cases) {
+    const started = process.hrtime.bigint();
+    fromHtml(Buffer.from(html));
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 250, `under 250 ms: ${html.slice(0, 20)}`);
+  }
+});
+
+test('direction-changing and C1 control characters never reach a title', () => {
+  const page = '<head><title>Pay‮txt.exe‏ \u0085now &#xD800;</title></head>';
+  assert.equal(fromHtml(Buffer.from(page)).title, 'Paytxt.exe now');
+});

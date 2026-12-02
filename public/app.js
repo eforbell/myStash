@@ -92,7 +92,8 @@
     }
     const meta = document.createElement('span');
     meta.className = 'meta';
-    const bits = [isLink ? (item.site || site(item.url)) : 'Note', ago(item.capturedAt)].filter(Boolean);
+    // Always the real host: a site's own name is set by the page and could claim anything.
+    const bits = [isLink ? site(item.url) : 'Note', ago(item.capturedAt)].filter(Boolean);
     meta.append(document.createTextNode(bits.join(' · ')));
     if (item.priority) meta.append(chip(PRIORITY[item.priority] || item.priority, 'prio'));
     if (item.category && item.category !== 'unsorted') meta.append(chip(item.category));
