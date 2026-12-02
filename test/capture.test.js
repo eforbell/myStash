@@ -203,3 +203,22 @@ test('line breaks in shared text survive taking the URL out', () => {
   capture(s, { text: 'line one\n\nWorth it: https://example.com/x\nthanks' }, { now: T0, idFactory: ids });
   assert.equal(s.items[0].sharedText, 'line one\n\nWorth it:\nthanks');
 });
+
+test('a server-made key lasts its own lifetime, and never hides a Locker item from a reshare', async (t) => {
+  const s = fresh();
+  capture(s, { url: 'https://example.com/a' }, { now: T0, key: 'content-abc12345', keyTtlMs: 600000, idFactory: ids });
+  s.items[0].state = 'locker';
+  const again = capture(s, { url: 'https://example.com/a' }, { now: T0 + 60000, key: 'content-abc12345', keyTtlMs: 600000, idFactory: ids });
+  assert.equal(again.repeat, false);
+  assert.equal(again.outcome, 'restored');
+  assert.equal(s.items[0].state, 'stashed');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-capture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let clock = T0;
+  const store = createStore({ root, now: () => clock });
+  await store.change('sam', (draft) => { capture(draft, { text: 'x' }, { now: clock, key: 'content-ttl00001', keyTtlMs: 600000 }); capture(draft, { text: 'y' }, { now: clock, key: 'client-key-0001' }); });
+  clock += 600001;
+  await store.change('sam', () => {});
+  assert.deepEqual(Object.keys(store.read('sam').idempotency), ['client-key-0001'], 'the expired server key is pruned; the client key stays');
+});
