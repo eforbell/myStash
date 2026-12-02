@@ -186,3 +186,14 @@ test('a URL holding another URL, or a quoted list of URLs, is never split into a
 test('the size cap counts the text as sent, whitespace included', () => {
   assert.deepEqual(urlsInText(`${' '.repeat(256 * 1024)}https://example.com/`), []);
 });
+
+test('explicit delimiters fix the URL exactly, trailing punctuation inside them included', () => {
+  const u = 'https://example.com/api?cursor=next;';
+  assert.deepEqual(urlsInText(`Open <${u}>`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`Open "${u}" now`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`Open '${u}'.`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`Open (${u}) now`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`Open “'${u}'” now`).map((x) => x.match), [u]);
+  // No wrapper: running-text trimming applies (a documented trade-off).
+  assert.deepEqual(urlsInText(`Open ${u} now`).map((x) => x.match), ['https://example.com/api?cursor=next']);
+});
