@@ -37,7 +37,7 @@ test('a URL becomes a link item with its dedup key, owed enrichment and the prio
   assert.deepEqual(item.work, { enrich: { attempts: 0, next: '2026-12-02T12:00:00.000Z' } });
   assert.equal(item.heatEpoch, '2026-12-02T12:00:00.000Z');
   assert.deepEqual(s.idempotency['key-0001'], { at: T0, outcome: 'added', itemId: item.id });
-  assert.equal(s.counts.added, 1);
+  assert.deepEqual(s.counts, { '2026-12': { added: 1 } }, 'a reshare or restore is not new');
 });
 
 test('the same URL again is a reshare, not a second item', () => {
@@ -50,7 +50,7 @@ test('the same URL again is a reshare, not a second item', () => {
   assert.equal(s.items[0].priority, 'today');
   assert.equal(s.items[0].heatEpoch, '2026-12-02T12:01:00.000Z');
   assert.equal(s.items[0].version, 2);
-  assert.equal(s.counts.added, 1);
+  assert.deepEqual(s.counts, { '2026-12': { added: 1 } }, 'a reshare or restore is not new');
 });
 
 test('the same URL as a Locker item restores it', () => {
@@ -146,4 +146,57 @@ test('a token is shown once, stored only as a hash, and replaced by a new one', 
   assert.equal(tokenMatches(s, next), true);
   for (const bad of ['', 'ms1_short', `${next}x`, null, 42]) assert.equal(tokenMatches(s, bad), false);
   assert.equal(tokenMatches(fresh(), next), false, 'a member with no token matches nothing');
+});
+
+test('keys named like built-in object members are ordinary keys', () => {
+  const s = fresh();
+  for (const key of ['toString', 'constructor', 'hasOwnProperty', 'isPrototypeOf']) {
+    const r = capture(s, { text: `note ${key}` }, { now: T0, key, idFactory: ids });
+    assert.equal(r.repeat, false, key);
+    assert.equal(r.outcome, 'added', key);
+    assert.equal(capture(s, { text: 'again' }, { now: T0, key, idFactory: ids }).repeat, true, key);
+  }
+  assert.equal(s.items.length, 4);
+  assert.throws(() => capture(s, { text: 'x' }, { now: T0, key: '__proto__' }), { code: 'bad_key' });
+});
+
+test('a back-dated capture keeps its original date, and its key still survives the commit', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-capture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = createStore({ root, now: () => T0 });
+  const old = Date.parse('2024-01-01T09:00:00Z');
+  const run = () => store.change('sam', (draft) => {
+    const r = capture(draft, { url: 'https://example.com/old' }, { now: T0, capturedAt: old, key: 'import-0001' });
+    return r.repeat ? unchanged(r) : r;
+  });
+  await run();
+  assert.equal((await run()).repeat, true, 'the retry is recognized');
+  const state = store.read('sam');
+  assert.equal(state.items[0].capturedAt, '2024-01-01T09:00:00.000Z');
+  assert.equal(state.items[0].heatEpoch, '2024-01-01T09:00:00.000Z');
+  assert.equal(state.items[0].reshares, 0);
+  assert.deepEqual(state.counts, { '2024-01': { added: 1 } });
+});
+
+test('new items are counted per month in the household timezone', () => {
+  const s = fresh();
+  const nearMidnight = Date.parse('2026-12-01T03:00:00Z');   // still November 30 in New York
+  capture(s, { text: 'a' }, { now: nearMidnight, timeZone: 'America/New_York', idFactory: ids });
+  capture(s, { text: 'b' }, { now: nearMidnight, timeZone: 'UTC', idFactory: ids });
+  assert.deepEqual(s.counts, { '2026-11': { added: 1 }, '2026-12': { added: 1 } });
+});
+
+test('malformed input is refused, never guessed', () => {
+  const s = fresh();
+  for (const input of [null, 'https://example.com/', ['x'], { url: ['https://example.com/'] }, { text: 5 }, { priority: true, text: 'x' }]) {
+    assert.throws(() => capture(s, input, { now: T0 }), { code: 'bad_input' }, JSON.stringify(input));
+  }
+  assert.throws(() => capture(s, { url: `https://example.com/${'a'.repeat(4100)}` }, { now: T0 }), { code: 'too_long' });
+  assert.equal(s.items.length, 0);
+});
+
+test('line breaks in shared text survive taking the URL out', () => {
+  const s = fresh();
+  capture(s, { text: 'line one\n\nWorth it: https://example.com/x\nthanks' }, { now: T0, idFactory: ids });
+  assert.equal(s.items[0].sharedText, 'line one\n\nWorth it:\nthanks');
 });
