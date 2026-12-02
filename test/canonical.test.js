@@ -115,3 +115,16 @@ test('an unmatched bracket inside a quoted URL never swallows the URLs after it'
   assert.deepEqual(urlsInText("'https://example.com/p?f=('Milk]','Cheese')'").map((u) => u.match),
     ["https://example.com/p?f=('Milk]','Cheese')"]);
 });
+
+test('a URL longer than the limit is rejected, never cut down to a shorter one', () => {
+  const long = `https://example.com/${'a'.repeat(4096 - 'https://example.com/'.length)}`;
+  for (const text of [`${long}?id=7`, `see ${long}?id=7 ok`, `'${long}?id=7'`]) {
+    assert.deepEqual(urlsInText(text), [], text.slice(0, 30));
+  }
+  assert.deepEqual(urlsInText(`${long}?id=7 and https://example.com/b`).map((u) => u.match), ['https://example.com/b']);
+});
+
+test('a closing quote before sentence punctuation still closes', () => {
+  const url = "https://example.com/Products?$filter=Name%20in%20('Milk','Cheese')";
+  assert.deepEqual(urlsInText(`I sent '${url}'. Then more.`).map((u) => u.match), [url]);
+});
