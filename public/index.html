@@ -32,13 +32,22 @@
       <div class="copyrow"><input id="intakeUrl" readonly><button type="button" data-copy="intakeUrl">Copy</button></div>
       <label for="tokenValue">Token</label>
       <div class="copyrow"><input id="tokenValue" readonly><button type="button" data-copy="tokenValue">Copy</button></div>
+      <h3>Easiest: let a Mac make it</h3>
       <ol class="steps">
-        <li>In <strong>Shortcuts</strong>, make a new shortcut named <em>MyStash</em>. In its details, turn on <em>Show in Share Sheet</em> and let it receive URLs and Text.</li>
-        <li>Add <em>Choose from Menu</em> with the prompt <em>When?</em> and the items <em>today</em>, <em>week</em>, <em>someday</em> and <em>skip</em>. In each, add a <em>Text</em> action holding that word (leave it empty for skip). After the menu, its result is the <em>Menu Result</em> variable.</li>
-        <li>Add two <em>Random Number</em> actions, each between 100000000 and 999999999, then one <em>Text</em> action holding the first number, a hyphen, and the second number. That is the share's key.</li>
-        <li>Add <em>Get Contents of URL</em>. Paste the address. Method: <em>POST</em>. Headers: <code>Authorization</code> = <code>Bearer </code> followed by the token, and <code>Idempotency-Key</code> = the key from the step before. Request Body: <em>Form</em>, with two <em>Text</em> fields (not File): <code>text</code> = <em>Shortcut Input</em> and <code>priority</code> = <em>Menu Result</em>.</li>
-        <li>Add <em>Get Dictionary Value</em> for the key <code>error</code> in <em>Contents of URL</em>. Then <em>If</em> it has any value, <em>Show Notification</em> with it; <em>Otherwise</em>, <em>Show Notification</em> saying <em>Stashed.</em></li>
+        <li>On a Mac with the MyStash code, run this in Terminal (it asks for the token):
+          <div class="copyrow"><input id="makeCommand" readonly><button type="button" data-copy="makeCommand">Copy</button></div></li>
+        <li>It puts <em>MyStash.shortcut</em> on the Desktop. AirDrop it to your iPhone, open it, and tap <em>Add Shortcut</em>.</li>
+        <li>Share any link from Safari and pick <em>MyStash</em> in the share sheet. Delete the file from the Desktop afterwards: it holds your token.</li>
       </ol>
+      <details class="manual">
+        <summary>Or build it by hand (three actions)</summary>
+        <ol class="steps">
+          <li>In <strong>Shortcuts</strong>, tap <strong>+</strong>. Tap the name at the top and call it <em>MyStash</em>. Tap the <em>ⓘ</em> (details) button and turn on <em>Show in Share Sheet</em>.</li>
+          <li>Search for the action <em>Get Contents of URL</em> and add it. Tap <em>URL</em> and paste the address. Tap <em>Show More</em>: set <em>Method</em> to <em>POST</em>; under <em>Headers</em> add <code>Authorization</code> with the value <code>Bearer </code> then the token; set <em>Request Body</em> to <em>Form</em> and add a <em>Text</em> field called <code>text</code>, and for its value pick the variable <em>Shortcut Input</em>.</li>
+          <li>Add <em>Get Dictionary Value</em>: set it to get the value for <code>message</code> in <em>Contents of URL</em>.</li>
+          <li>Add <em>Show Notification</em> and put <em>Dictionary Value</em> in its text. That's it: shares say <em>Stashed.</em>, problems say what went wrong.</li>
+        </ol>
+      </details>
     </div>
   </section>
 </main>

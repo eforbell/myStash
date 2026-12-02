@@ -75,7 +75,7 @@ test('local mode: issue a token, stash by token, and list it', async (t) => {
 
     const res = await call(...intake(issued.json.token, 'share-0001', json({ url: 'https://example.com/a?utm_source=x', text: 'A caption', priority: 'week' })));
     assert.equal(res.status, 202);
-    assert.deepEqual(res.json, { ok: true, open: '/' }, 'the receipt says nothing about the item');
+    assert.deepEqual(res.json, { ok: true, open: '/', message: 'Stashed.' }, 'the receipt says nothing about the item');
 
     const list = await call('GET', '/api/items');
     assert.equal(list.json.items.length, 1);
@@ -133,7 +133,6 @@ test('the token route refuses what it should, with a reason', async (t) => {
       [['POST', '/api/intake', { 'idempotency-key': 'share-0001', 'content-type': 'application/json' }, ok], 401, 'bad_token'],
       [intake('ms1_' + 'A'.repeat(43), 'share-0001', ok), 401, 'bad_token'],
       [intake('not-a-token', 'share-0001', ok), 401, 'bad_token'],
-      [['POST', '/api/intake', { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ok], 400, 'key_required'],
       [['POST', '/api/intake', { authorization: `Bearer ${token}`, 'idempotency-key': 'share-0001', 'content-type': 'application/json', origin: 'https://evil.example' }, ok], 403, 'not_for_browsers'],
       [intake(token, 'share-0001', json({ url: 'ftp://example.com/' })), 400, 'bad_url'],
       [intake(token, 'share-0001', '{nope'), 400, 'bad_json'],
@@ -373,5 +372,39 @@ test('a Shortcut-style key (two 9-digit numbers and a hyphen) is accepted', asyn
     const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
     const form = new URLSearchParams({ text: 'https://example.com/from-shortcut', priority: '' }).toString();
     assert.equal((await call(...intake(token, '100000000-999999999', form, 'application/x-www-form-urlencoded'))).status, 202);
+  });
+});
+
+test('the Shortcut sends no key: the same share within 10 minutes is one capture, later a reshare', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  await withApp(t, { now: () => clock }, async ({ call, store }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const share = (body) => call('POST', '/api/intake', { authorization: `Bearer ${token}`, 'content-type': 'application/x-www-form-urlencoded' }, new URLSearchParams(body).toString());
+    const first = await share({ text: 'https://example.com/a', priority: 'This week' });
+    assert.equal(first.status, 202);
+    assert.equal(first.json.message, 'Stashed.');
+    clock += 60 * 1000;
+    await share({ text: 'https://example.com/a', priority: 'This week' });
+    let item = store.read('local').items[0];
+    assert.equal(store.read('local').items.length, 1);
+    assert.equal(item.reshares, 0, 'a retry within 10 minutes is the same capture');
+    assert.equal(item.priority, 'week', '"This week" from the menu');
+    clock += 10 * 60 * 1000;
+    await share({ text: 'https://example.com/a', priority: 'No rush' });
+    item = store.read('local').items[0];
+    assert.equal(item.reshares, 1, 'later, the same link again is a reshare');
+    await share({ text: 'a note', priority: 'No rush' });
+    assert.equal(store.read('local').items[1].priority, null, '"No rush" is no priority');
+  });
+});
+
+test('every refusal on the token route carries a message the Shortcut can show', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const bad = await call(...intake('ms1_' + 'A'.repeat(43), 'share-0001', json({ text: 'x' })));
+    assert.equal(bad.status, 401);
+    assert.match(bad.json.message, /Set up the Shortcut again/);
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const wrong = await call(...intake(token, 'share-0002', json({ url: 'ftp://example.com/' })));
+    assert.match(wrong.json.message, /^Not stashed: /);
   });
 });

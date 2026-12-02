@@ -9,3 +9,5 @@ node_modules
 .omc/
 .omx/
 .DS_Store
+# A made Shortcut holds a stash token (scripts/make-shortcut.js): never committed.
+*.shortcut
