@@ -58,3 +58,22 @@ test('brackets and standalone URLs are kept whole', () => {
   assert.deepEqual(urlsInText('wow: https://example.com/wow!').map((u) => u.match), ['https://example.com/wow']);
   assert.deepEqual(urlsInText('[https://example.com/a]').map((u) => u.match), ['https://example.com/a']);
 });
+
+test('the query and fragment are keyed as typed, not as the parser re-encodes them', () => {
+  const key = (u) => canonicalUrl(u).key;
+  assert.notEqual(key("https://example.com/?q=can't"), key('https://example.com/?q=can%27t'));
+  assert.equal(key("https://Example.com/a/../b?q=can't&utm_source=x#Top"), "https://example.com/b?q=can't#Top");
+  assert.equal(key('https://example.com/p#frag?not=query'), 'https://example.com/p#frag?not=query');
+});
+
+test('markup never becomes part of a standalone URL', () => {
+  assert.deepEqual(urlsInText('https://example.com/guide</p>').map((u) => u.match), ['https://example.com/guide']);
+  assert.deepEqual(urlsInText('https://example.com</p>').map((u) => u.match), ['https://example.com']);
+});
+
+test('a long run of brackets is trimmed in linear time', () => {
+  const text = `see https://example.com/${']'.repeat(20000)}`;
+  const started = process.hrtime.bigint();
+  assert.deepEqual(urlsInText(text).map((u) => u.match), ['https://example.com/']);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 50, 'trimming 20,000 brackets takes under 50 ms');
+});
