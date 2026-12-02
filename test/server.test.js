@@ -215,3 +215,116 @@ test('tailnet mode: the household gate still guards everything but health and th
     assert.equal((await call('POST', '/api/intake/x', { 'content-type': 'application/json' }, '{}')).status, 403);
   });
 });
+
+test('two retries of one share arriving together add one item', async (t) => {
+  await withApp(t, {}, async ({ call, store }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const body = json({ text: 'only once please' });
+    const [a, b] = await Promise.all([call(...intake(token, 'share-same1', body)), call(...intake(token, 'share-same1', body))]);
+    assert.deepEqual([a.status, b.status], [202, 202]);
+    assert.equal(store.read('local').items.length, 1);
+  });
+});
+
+test('a share queued behind a token replacement is refused when its turn comes', async (t) => {
+  await withApp(t, {}, async ({ call, store }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    let release;
+    const held = store.change('local', () => new Promise((resolve) => { release = resolve; }));
+    // Replaced directly in the store (so the app's index still knows the old token), queued behind the hold.
+    const { issueToken } = require('../lib/tokens');
+    const replaced = store.change('local', (draft) => { issueToken(draft); });
+    const share = call(...intake(token, 'share-late1', json({ text: 'late' })));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await held;
+    await replaced;
+    const res = await share;
+    assert.equal(res.status, 401);
+    assert.equal(store.read('local').items.length, 0);
+  });
+});
+
+test('more refusals: a navigation, a declared oversize body, a file in any field, an empty Origin', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const ok = json({ url: 'https://example.com/a' });
+    const nav = await call('POST', '/api/intake', { authorization: `Bearer ${token}`, 'idempotency-key': 'share-nav01', 'content-type': 'application/json', 'sec-fetch-mode': 'navigate' }, ok);
+    assert.equal(nav.json.code, 'not_for_browsers');
+    const empty = await call('POST', '/api/intake', { authorization: `Bearer ${token}`, 'idempotency-key': 'share-org01', 'content-type': 'application/json', origin: '' }, ok);
+    assert.equal(empty.json.code, 'not_for_browsers');
+    const big = 'x'.repeat(70 * 1024);
+    const declared = await call('POST', '/api/intake', { authorization: `Bearer ${token}`, 'idempotency-key': 'share-big01', 'content-type': 'application/json', 'content-length': String(big.length) }, big);
+    assert.equal(declared.status, 413);
+    const form = new FormData();
+    form.set('url', 'https://example.com/a');
+    form.set('attachment', new Blob(['%PDF'], { type: 'application/pdf' }), 'x.pdf');
+    const req = new Request('http://x/', { method: 'POST', body: form });
+    const file = await call(...intake(token, 'share-fil01', Buffer.from(await req.arrayBuffer()), req.headers.get('content-type')));
+    assert.equal(file.json.code, 'no_files_yet');
+  });
+});
+
+test('/api/token takes JSON only, and a local-mode write from another site is refused', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    assert.equal((await call('POST', '/api/token', { 'content-type': 'text/plain' }, 'x')).status, 415);
+    const cross = await call('POST', '/api/token', { 'content-type': 'application/json', origin: 'https://evil.example' }, '{}');
+    assert.equal(cross.status, 403);
+    assert.equal(cross.json.code, 'cross_origin');
+    assert.equal((await call('HEAD', '/api/health')).status, 200);
+    assert.equal((await call('GET', '//[')).status, 400);
+  });
+});
+
+test('local mode under Home Base keeps the stash closed until household sign-in is on', async (t) => {
+  await withApp(t, { env: { SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock' } }, async ({ call }) => {
+    assert.equal((await call('GET', '/api/health')).status, 200);
+    for (const [method, p] of [['GET', '/api/items'], ['POST', '/api/token'], ['GET', '/']]) {
+      const res = await call(method, p, { 'content-type': 'application/json' }, method === 'POST' ? '{}' : null);
+      assert.equal(res.status, 403, `${method} ${p}`);
+      if (p.startsWith('/api')) assert.equal(res.json.code, 'needs_household_sign_in');
+      else assert.match(res.text, /household sign-in/);
+    }
+  });
+});
+
+test('tailnet mode: a disabled member, or one whose access was removed, can no longer stash by token', async (t) => {
+  const members = [{ ...SAM }, { ...RILEY }];
+  let list = members.map((m) => ({ status: 'active', epoch: 1, apps: ['my-stash'], ...m }));
+  const reader = { current: () => ({ ok: true, snapshot: { members: list, byUserId: new Map(list.map((m) => [m.userId, m])) } }) };
+  await withApp(t, { env: TAILNET, reader }, async ({ call }) => {
+    const issue = (m) => call('POST', '/api/token', { ...as(m), ...ownPage, 'content-type': 'application/json' }, '{}');
+    const samToken = (await issue(SAM)).json.token;
+    const rileyToken = (await issue(RILEY)).json.token;
+    list = list.map((m) => (m.memberId === SAM.memberId ? { ...m, status: 'disabled' } : { ...m, apps: ['remind-me'] }));
+    assert.equal((await call(...intake(samToken, 'share-dis01', json({ text: 'x' })))).status, 401);
+    assert.equal((await call(...intake(rileyToken, 'share-acc01', json({ text: 'x' })))).status, 401);
+  });
+});
+
+test('one unreadable stash keeps only that member out; a bad timezone refuses to start', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-server-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const good = createStore({ root });
+  const { issueToken } = require('../lib/tokens');
+  let token;
+  await good.change('sam', (draft) => { token = issueToken(draft); });
+  fs.mkdirSync(path.join(root, 'live', 'members', 'riley'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'live', 'members', 'riley', 'stash.json'), '{not json');
+  const errors = [];
+  const origError = console.error;
+  console.error = (msg) => errors.push(String(msg));
+  t.after(() => { console.error = origError; });
+  const app = createApp({ store: createStore({ root }), suite: createSuiteIdentity({}) });
+  app.init();
+  assert.ok(errors.some((e) => e.includes('riley')), 'the bad stash is reported');
+  const server = http.createServer(app.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await send(base, ...intake(token, 'share-good1', json({ text: 'still works' })))).status, 202);
+
+  const { householdTimeZone } = require('../server');
+  assert.equal(householdTimeZone('America/Chicago'), 'America/Chicago');
+  assert.throws(() => householdTimeZone('Not/AZone'), /HOUSEHOLD_TIMEZONE/);
+});
