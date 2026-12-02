@@ -1,0 +1,190 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const { createStore, unchanged, KEY_LIFETIME_MS } = require('../lib/store');
+
+function tempRoot(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-store-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+const stateFile = (root, member) => path.join(root, 'live', 'members', member, 'stash.json');
+
+test('a new member starts empty, and a committed change survives a restart', async (t) => {
+  const root = tempRoot(t);
+  const store = createStore({ root });
+  const fresh = store.read('sam');
+  assert.equal(fresh.version, 0);
+  assert.deepEqual(fresh.items, []);
+  assert.equal(fs.existsSync(stateFile(root, 'sam')), false, 'reading writes nothing');
+
+  const answer = await store.change('sam', (s) => { s.items.push({ id: 'a', title: 'First' }); return 'saved'; });
+  assert.equal(answer, 'saved');
+  assert.equal(store.read('sam').version, 1);
+
+  const again = createStore({ root });
+  assert.deepEqual(again.read('sam').items, [{ id: 'a', title: 'First' }]);
+  assert.equal(again.read('sam').version, 1);
+});
+
+test('changes to one member run one at a time, in order', async (t) => {
+  const store = createStore({ root: tempRoot(t) });
+  const seen = [];
+  await Promise.all(Array.from({ length: 40 }, (_, i) => store.change('sam', async (s) => {
+    const before = s.counts.n || 0;
+    await new Promise((resolve) => setImmediate(resolve));
+    s.counts.n = before + 1;
+    seen.push(i);
+  })));
+  assert.equal(store.read('sam').counts.n, 40);
+  assert.deepEqual(seen, Array.from({ length: 40 }, (_, i) => i));
+  assert.equal(store.read('sam').version, 40);
+});
+
+test("one member's changes don't wait on or touch another's", async (t) => {
+  const root = tempRoot(t);
+  const store = createStore({ root });
+  let release;
+  const slow = store.change('sam', () => new Promise((resolve) => { release = resolve; }));
+  await store.change('riley', (s) => { s.counts.n = 1; });
+  assert.equal(store.read('riley').counts.n, 1);
+  release();
+  await slow;
+  assert.deepEqual(fs.readdirSync(path.join(root, 'live', 'members')).sort(), ['riley', 'sam']);
+});
+
+test('a throwing change commits nothing, and the next change still runs', async (t) => {
+  const root = tempRoot(t);
+  const store = createStore({ root });
+  await store.change('sam', (s) => { s.counts.n = 1; });
+  await assert.rejects(store.change('sam', (s) => { s.counts.n = 99; throw new Error('nope'); }), /nope/);
+  assert.equal(store.read('sam').counts.n, 1);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile(root, 'sam'), 'utf8')).counts.n, 1);
+  await store.change('sam', (s) => { s.counts.n += 1; });
+  assert.equal(store.read('sam').counts.n, 2);
+});
+
+test('unchanged(result) answers without writing', async (t) => {
+  const root = tempRoot(t);
+  const store = createStore({ root });
+  await store.change('sam', (s) => { s.counts.n = 1; });
+  const before = fs.statSync(stateFile(root, 'sam')).mtimeMs;
+  const answer = await store.change('sam', (s) => { s.counts.n = 50; return unchanged('same'); });
+  assert.equal(answer, 'same');
+  assert.equal(store.read('sam').counts.n, 1);
+  assert.equal(store.read('sam').version, 1);
+  assert.equal(fs.statSync(stateFile(root, 'sam')).mtimeMs, before);
+});
+
+test('reads hand out copies, so editing one changes nothing', async (t) => {
+  const store = createStore({ root: tempRoot(t) });
+  await store.change('sam', (s) => { s.items.push({ id: 'a' }); });
+  store.read('sam').items.push({ id: 'b' });
+  assert.equal(store.read('sam').items.length, 1);
+});
+
+test('member ids that are not plain names are refused', async (t) => {
+  const store = createStore({ root: tempRoot(t) });
+  for (const bad of ['', '..', '../x', 'a/b', '.hidden', 'x'.repeat(65), 'a b', null]) {
+    assert.throws(() => store.read(bad), { code: 'bad_member' }, String(bad));
+    await assert.rejects(store.change(bad, () => {}), { code: 'bad_member' }, String(bad));
+  }
+});
+
+test('a failed rename leaves memory and disk as they were', async (t) => {
+  const root = tempRoot(t);
+  let failRename = false;
+  const fsImpl = { ...fs, renameSync: (...args) => { if (failRename) throw new Error('disk full'); return fs.renameSync(...args); } };
+  const store = createStore({ root, fsImpl });
+  await store.change('sam', (s) => { s.counts.n = 1; });
+  failRename = true;
+  await assert.rejects(store.change('sam', (s) => { s.counts.n = 2; }), { code: 'write_failed' });
+  assert.equal(store.read('sam').counts.n, 1);
+  assert.deepEqual(fs.readdirSync(path.dirname(stateFile(root, 'sam'))), ['stash.json'], 'no temp file left behind');
+  failRename = false;
+  await store.change('sam', (s) => { s.counts.n += 10; });
+  assert.equal(store.read('sam').counts.n, 11);
+});
+
+test('after an uncertain write the member is reloaded from disk before anything else', async (t) => {
+  const root = tempRoot(t);
+  let failDirSync = false;
+  const fsImpl = {
+    ...fs,
+    fsyncSync: (fd) => {
+      if (failDirSync && fs.fstatSync(fd).isDirectory()) throw new Error('EIO');
+      return fs.fsyncSync(fd);
+    },
+  };
+  const store = createStore({ root, fsImpl });
+  await store.change('sam', (s) => { s.counts.n = 1; });
+  failDirSync = true;
+  await assert.rejects(store.change('sam', (s) => { s.counts.n = 2; }), { code: 'uncertain' });
+  failDirSync = false;
+  // The rename did happen, so disk holds 2: the store must agree with disk, not with its old memory.
+  assert.equal(store.read('sam').counts.n, 2);
+  await store.change('sam', (s) => { s.counts.n += 1; });
+  assert.equal(store.read('sam').counts.n, 3);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile(root, 'sam'), 'utf8')).counts.n, 3);
+});
+
+test('a leftover temp file from an interrupted write is removed and never read', async (t) => {
+  const root = tempRoot(t);
+  const first = createStore({ root });
+  await first.change('sam', (s) => { s.counts.n = 1; });
+  const leftover = path.join(path.dirname(stateFile(root, 'sam')), '.stash.json.123-4.tmp');
+  fs.writeFileSync(leftover, '{"format":1,"memberId":"sam","version":9,"counts":{"n":9}}');
+  const second = createStore({ root });
+  assert.equal(second.read('sam').counts.n, 1);
+  assert.equal(fs.existsSync(leftover), false);
+});
+
+test('a corrupt stash.json is refused, not replaced by an empty stash', async (t) => {
+  const root = tempRoot(t);
+  fs.mkdirSync(path.dirname(stateFile(root, 'sam')), { recursive: true });
+  fs.writeFileSync(stateFile(root, 'sam'), '{"format":1,"memberId":"riley","version":1}');
+  const store = createStore({ root });
+  assert.throws(() => store.read('sam'), { code: 'corrupt' });
+  await assert.rejects(store.change('sam', () => {}), { code: 'corrupt' });
+  assert.match(fs.readFileSync(stateFile(root, 'sam'), 'utf8'), /riley/, 'left for the operator to inspect');
+});
+
+test('loadAll loads every member on disk and skips anything that is not a member', async (t) => {
+  const root = tempRoot(t);
+  const first = createStore({ root });
+  await first.change('sam', (s) => { s.counts.n = 1; });
+  await first.change('riley', (s) => { s.counts.n = 2; });
+  fs.mkdirSync(path.join(root, 'live', 'members', '.staging-1'));
+  const second = createStore({ root });
+  assert.deepEqual(second.loadAll(), ['riley', 'sam']);
+  assert.deepEqual(createStore({ root: tempRoot(t) }).loadAll(), []);
+});
+
+test('idempotency keys are pruned 30 days after they were used', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  const store = createStore({ root: tempRoot(t), now: () => clock });
+  await store.change('sam', (s) => {
+    s.idempotency.old = { at: clock - KEY_LIFETIME_MS - 1 };
+    s.idempotency.fresh = { at: clock - 1000 };
+  });
+  assert.deepEqual(Object.keys(store.read('sam').idempotency), ['fresh']);
+  clock += KEY_LIFETIME_MS;
+  await store.change('sam', () => {});
+  assert.deepEqual(store.read('sam').idempotency, {});
+});
+
+test('withMember runs between commits and sees committed state only', async (t) => {
+  const store = createStore({ root: tempRoot(t) });
+  const order = [];
+  const a = store.change('sam', async (s) => { await new Promise((r) => setImmediate(r)); s.counts.n = 1; order.push('change'); });
+  const b = store.withMember('sam', (s) => { order.push(`read ${s.counts.n}`); return s.version; });
+  await a;
+  assert.equal(await b, 1);
+  assert.deepEqual(order, ['change', 'read 1']);
+});

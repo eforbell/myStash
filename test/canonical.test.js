@@ -1,0 +1,45 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { canonicalUrl, urlsInText } = require('../lib/canonical');
+
+test('tracking parameters are dropped from the key, and the shared URL is kept as it was', () => {
+  const shared = 'https://Example.com:443/story?id=7&utm_source=x&utm_Medium=y&fbclid=abc&gclid=1&mc_cid=2&mc_eid=3#part-2';
+  assert.deepEqual(canonicalUrl(shared), {
+    url: 'https://example.com/story?id=7&utm_source=x&utm_Medium=y&fbclid=abc&gclid=1&mc_cid=2&mc_eid=3#part-2',
+    key: 'https://example.com/story?id=7#part-2',
+  });
+});
+
+test('two shares of one page agree on the key; different pages do not', () => {
+  const a = canonicalUrl('https://example.com/a?utm_campaign=z');
+  const b = canonicalUrl('https://EXAMPLE.com/a');
+  assert.equal(a.key, b.key);
+  // Cautious: other parameters, fragments, www. and paths all keep pages apart in slice 1.
+  for (const other of ['https://example.com/a?ref=z', 'https://example.com/a#x', 'https://www.example.com/a', 'https://example.com/a/', 'http://example.com/a']) {
+    assert.notEqual(canonicalUrl(other).key, a.key, other);
+  }
+});
+
+test('parameter order is kept', () => {
+  assert.equal(canonicalUrl('https://example.com/?b=2&utm_x=1&a=1').key, 'https://example.com/?b=2&a=1');
+});
+
+test('only plain http(s) URLs are accepted', () => {
+  for (const bad of ['', '   ', 'example.com', 'ftp://example.com/x', 'javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd',
+    'https://user:pass@example.com/', `https://example.com/${'a'.repeat(5000)}`, null, undefined]) {
+    assert.equal(canonicalUrl(bad), null, String(bad).slice(0, 40));
+  }
+});
+
+test('URLs are found in shared text, without the punctuation that ends a sentence', () => {
+  const text = 'Read this (https://example.com/a?utm_source=t). Also “https://en.wikipedia.org/wiki/Fish_(food)”, ok!';
+  assert.deepEqual(urlsInText(text).map((u) => u.key), [
+    'https://example.com/a',
+    'https://en.wikipedia.org/wiki/Fish_(food)',
+  ]);
+  assert.deepEqual(urlsInText('no links here'), []);
+  assert.deepEqual(urlsInText('ftp://x.example and javascript:void(0)'), []);
+});

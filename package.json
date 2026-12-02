@@ -1,0 +1,15 @@
+{
+  "name": "my-stash",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Share it now, follow through later: a private stash per household member.",
+  "license": "MIT",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "for f in lib/*.js; do node --check $f || exit 1; done"
+  }
+}
