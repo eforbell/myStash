@@ -1,6 +1,6 @@
 'use strict';
 
-// MyStash, slice 1d: list the stash, add a link or note, and set up the Shortcut. Every write is JSON from this page
+// MyStash: the Heat list, item actions, adding, and the Shortcut setup. Every write is JSON from this page
 // (the household gate checks its origin). All text goes in with textContent: nothing from the stash is ever HTML.
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -130,6 +130,7 @@
     more.className = 'more';
     more.textContent = '⋯';
     more.setAttribute('aria-label', `More for ${heading(item)}`);
+    more.dataset.id = item.id;
     rowEl.append(stripe, main, more);
     wrap.append(pinback, tray, rowEl);
 
@@ -162,19 +163,38 @@
       if (!dragging) return;
       const pos = (open ? -168 : 0) + dx;
       if (pos < -70) { open = true; set(-168); } else { open = false; set(0); if (pos > 80) pinToggle(item); }
+      rowEl.parentElement.classList.toggle('swiped', open);
       setTimeout(() => { dragging = false; }, 0);
     };
     rowEl.addEventListener('pointerup', end);
     rowEl.addEventListener('pointercancel', () => { down = false; dragging = false; open = false; rowEl.classList.remove('dragging'); set(0); });
-    // A drag must not also follow the link; a tap on an open row closes it.
+    // A drag must not also follow the link (or open a note's sheet); a tap on an open row only closes it.
     main.addEventListener('click', (e) => {
-      if (dragging) { e.preventDefault(); return; }
-      if (open) { e.preventDefault(); open = false; set(0); }
+      if (dragging) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (open) { e.preventDefault(); e.stopImmediatePropagation(); open = false; set(0); rowEl.parentElement.classList.remove('swiped'); }
     }, true);
+  }
+
+  // After a re-render, keyboard focus goes back to the item's ⋯, or to the next row's if it left the list.
+  let focusAfter = null;
+  function restoreFocus(order) {
+    if (!focusAfter) return;
+    const want = focusAfter;
+    focusAfter = null;
+    const ids = order.map((i) => i.id);
+    let target = document.querySelector(`.more[data-id="${CSS.escape(want.id)}"]`);
+    if (!target && want.index >= 0) {
+      const next = ids[Math.min(want.index, ids.length - 1)];
+      if (next) target = document.querySelector(`.more[data-id="${CSS.escape(next)}"]`);
+    }
+    if (target) target.focus();
   }
 
   function render() {
     const { items, locker, month } = current;
+    // A new or restored item's band opens, so it isn't hidden in a collapsed one.
+    const shown = flashId && items.find((i) => i.id === flashId);
+    if (shown) bandOpen[shown.band] = true;
     const host = $('bands');
     host.replaceChildren();
     for (const band of BANDS) {
@@ -208,7 +228,7 @@
     $('month').textContent = month && (month.added || month.done || month.overboard)
       ? `This month: ${month.done} done · ${month.overboard} overboard · ${month.added} new` : '';
     $('lockerBox').hidden = !locker.length;
-    $('lockerTitle').textContent = `Locker · ${locker.length}`;
+    $('lockerTitle').textContent = `Locker · ${current.lockerTotal ?? locker.length}`;
     $('locker').replaceChildren(...locker.map((item) => {
       const li = document.createElement('li');
       const label = document.createElement('span');
@@ -222,6 +242,7 @@
       return li;
     }));
     flashId = null;
+    restoreFocus(items);
   }
 
   // Item actions.
@@ -235,14 +256,18 @@
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000);
   }
   async function act(item, action, body, done) {
+    const order = current.items.map((i) => i.id);
+    const sheetOpen = $('itemSheet').open;
     try {
       const { item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/${action}`, body);
       flashId = action === 'restore' ? changed.id : null;
+      if (document.activeElement && document.activeElement !== document.body) focusAfter = { id: item.id, index: order.indexOf(item.id) };
       if (done) toast(done);
       await load();
       return changed;
     } catch (error) {
-      toast(error.message);
+      // Behind an open sheet the toast can't be seen: the error goes in the sheet.
+      if (sheetOpen && $('itemSheet').open) { $('itemError').textContent = error.message; $('itemError').hidden = false; } else toast(error.message);
       return null;
     }
   }
@@ -268,22 +293,39 @@
     $('itemPin').textContent = item.pinned ? 'Unpin' : 'Pin';
     $('itemPin').setAttribute('aria-pressed', String(Boolean(item.pinned)));
     for (const radio of document.querySelectorAll('input[name="itemPrio"]')) radio.checked = radio.value === (item.priority || '');
+    $('itemError').hidden = true;
+    focusAfter = { id: item.id, index: current.items.findIndex((i) => i.id === item.id) };
     sheet.showModal();
   }
   $('itemClose').addEventListener('click', () => $('itemSheet').close());
+  $('itemSheet').addEventListener('close', () => { if (focusAfter) restoreFocus(current.items); });
   $('itemSheet').addEventListener('click', (e) => { if (e.target === $('itemSheet')) $('itemSheet').close(); });
   $('itemDone').addEventListener('click', () => jettison(sheetItem, 'done'));
   $('itemOver').addEventListener('click', () => jettison(sheetItem, 'overboard'));
   $('itemPin').addEventListener('click', async () => { $('itemSheet').close(); await pinToggle(sheetItem); });
+  // A priority is saved on a click or Enter, never on arrow keys alone (moving through the choices saves nothing).
+  async function choosePriority(radio) {
+    const previous = sheetItem.priority || '';
+    if (radio.value === previous) { $('itemSheet').close(); return; }
+    const changed = await act(sheetItem, 'priority', { priority: radio.value || null }, 'Priority set.');
+    if (changed) $('itemSheet').close();
+    else for (const r of document.querySelectorAll('input[name="itemPrio"]')) r.checked = r.value === previous;
+  }
+  // Arrow keys move the checked radio (and fire change): that is browsing, not choosing. A tap, a click, Space or
+  // Enter chooses.
+  let arrowing = false;
   for (const radio of document.querySelectorAll('input[name="itemPrio"]')) {
-    radio.addEventListener('change', async () => {
-      const changed = await act(sheetItem, 'priority', { priority: radio.value || null }, 'Priority set.');
-      if (changed) $('itemSheet').close();
+    radio.addEventListener('keydown', (e) => {
+      if (e.key.startsWith('Arrow')) arrowing = true;
+      if (e.key === 'Enter') { e.preventDefault(); radio.checked = true; choosePriority(radio); }
     });
+    radio.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) setTimeout(() => { arrowing = false; }, 0); });
+    radio.addEventListener('change', () => { if (!arrowing) choosePriority(radio); });
   }
 
   // null until the stash has loaded: the token button does nothing before then.
   let hasToken = null;
+  let setupDecided = false;
 
   async function load() {
     try {
@@ -291,7 +333,8 @@
       current = data;
       render();
       hasToken = Boolean(data.token);
-      $('setupBox').open = !hasToken || !$('tokenBox').hidden;
+      // Open on the first load only when there is no Shortcut yet; after that it stays as the member left it.
+      if (!setupDecided) { $('setupBox').open = !hasToken; setupDecided = true; }
       $('setupStatus').textContent = hasToken
         ? `Your Shortcut's token was made ${ago(data.token.issuedAt)}. Make a new one only if you lost it: the old one stops working.`
         : 'MyStash shows up in the share sheet through a Shortcut that knows your stash token.';

@@ -123,7 +123,11 @@ textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(-
 .desc { -webkit-line-clamp: 1; }
 .chip.pin { background: var(--accent-soft); color: var(--accent); }
 .row.flash { animation: flash 1.4s ease-out; }
-@keyframes flash { from { background: var(--accent-soft); } to { background: var(--bg); } }
+/* An opaque flash: a see-through one would show the swipe buttons under the row. */
+@keyframes flash { from { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); } to { background: var(--bg); } }
+/* The swipe buttons exist only while the row is being swiped or is open (no hairline of color at rest). */
+.rowwrap .tray, .rowwrap .pinback { visibility: hidden; }
+.rowwrap:has(.row.dragging) .tray, .rowwrap:has(.row.dragging) .pinback, .rowwrap.swiped .tray { visibility: visible; }
 
 .hint { margin: 8px 0 0; color: var(--dim); font-size: 0.75rem; text-align: center; }
 
@@ -156,4 +160,5 @@ textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(-
 @media (prefers-color-scheme: light) { .toast button { color: #7FE0D3; } }
 @media (prefers-color-scheme: dark) { .toast button { color: var(--accent-ink); background: var(--accent); border-radius: 6px; padding: 2px 8px; } }
 
+@media (prefers-color-scheme: dark) { .tray button { color: #0F1F1D; } }
 @media (prefers-reduced-motion: reduce) { .band.b-hot .bdot, .row.flash { animation: none; } .row { transition: none; } }

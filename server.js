@@ -1,7 +1,7 @@
 'use strict';
 
-// MyStash server, slice 1c (docs/plan.md, "Build slices"): health, the token route the Shortcut and the CLI post
-// to, the browser's own add and list, and stash-token issuing. Enrichment, heat and the page come in later slices.
+// MyStash server (docs/plan.md): health, the token route the Shortcut and the CLI post to, the page and its API
+// (the Heat list, item actions, stash tokens), background enrichment and published snapshots for backups.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -277,12 +277,13 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     const state = store.read(memberId);
     const active = state.items.filter((item) => item.state !== 'locker').map((item) => publicItem(item, at))
       .sort((a, b) => b.heat - a.heat || (a.capturedAt < b.capturedAt ? 1 : -1));
-    const locker = state.items.filter((item) => item.state === 'locker').map((item) => publicItem(item, at))
-      .sort((a, b) => (a.jettisonedAt < b.jettisonedAt ? 1 : -1)).slice(0, 50);
+    const inLocker = state.items.filter((item) => item.state === 'locker');
+    const locker = inLocker.map((item) => publicItem(item, at)).sort((a, b) => (a.jettisonedAt < b.jettisonedAt ? 1 : -1)).slice(0, 50);
     const month = state.counts[monthOf(at, timeZone)] || {};
     sendJson(res, 200, {
       items: active,
       locker,
+      lockerTotal: inLocker.length,
       month: { added: month.added || 0, done: month.done || 0, overboard: month.overboard || 0 },
       token: state.token ? { issuedAt: state.token.issuedAt } : null,
     });
@@ -303,7 +304,8 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       if (action === 'jettison') return items.jettison(draft, id, body.how, { now: at, timeZone });
       if (action === 'restore') return items.restore(draft, id, { now: at, timeZone });
       if (action === 'pin') return items.pin(draft, id, body.pinned);
-      return items.setPriority(draft, id, body.priority ?? null, { now: at });
+      if (!Object.hasOwn(body, 'priority')) throw new HttpError(400, 'bad_priority', 'Send the priority (or null for none).');
+      return items.setPriority(draft, id, body.priority, { now: at });
     });
     sendJson(res, 200, { item: publicItem(item, at) });
   }
