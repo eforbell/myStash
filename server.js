@@ -10,6 +10,8 @@ const path = require('path');
 
 const { capture, CaptureError } = require('./lib/capture');
 const { createPublisher } = require('./lib/publish');
+const { createFetcher } = require('./lib/fetch');
+const { createEnricher } = require('./lib/worker');
 const { describe, listen } = require('./lib/listen');
 const { createStore, unchanged } = require('./lib/store');
 const { LOCAL_MEMBER, createSuiteIdentity } = require('./lib/suite-identity');
@@ -134,6 +136,7 @@ function sendStatic(req, res, file, type) {
 function publicItem(item) {
   return {
     id: item.id, kind: item.kind, url: item.url, sharedText: item.sharedText, title: item.title,
+    description: item.description || null, site: item.site || null,
     category: item.category, priority: item.priority, capturedAt: item.capturedAt, reshares: item.reshares,
   };
 }
@@ -141,7 +144,8 @@ function publicItem(item) {
 // createApp({ store, suite, publicUrl, now }) → { init, handle }. init() loads every member and indexes their
 // tokens; handle(req, res) is the request handler.
 // onTokenChange(), if given, is told after a token is issued or replaced (a snapshot is published at once).
-function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () => Date.now(), onTokenChange = null }) {
+// onCaptured(), if given, is told after a capture commits (the enricher looks for new work).
+function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () => Date.now(), onTokenChange = null, onCaptured = null }) {
   const tokenIndex = new Map();      // token hash → memberId
   const rate = new Map();            // token hash → { start, count }
   const base = new URL(publicUrl, 'http://stash.invalid/');
@@ -217,6 +221,7 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       const result = capture(draft, input, { now: now(), key, keyTtlMs: given ? 0 : CONTENT_KEY_TTL_MS, timeZone });
       return result.repeat ? unchanged(result) : result;
     });
+    if (onCaptured) onCaptured();
     sendJson(res, 202, { ok: true, open: publicUrl, message: 'Stashed.' });
   }
 
@@ -227,6 +232,7 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       const r = capture(draft, input, { now: now(), key, timeZone });
       return r.repeat ? unchanged(r) : r;
     });
+    if (onCaptured) onCaptured();
     sendJson(res, 201, { outcome: result.outcome, itemId: result.itemId });
   }
 
@@ -318,8 +324,12 @@ function main() {
   // Before anything loads: was history/ restored from a backup? (docs/plan.md, "Backups")
   const start = publisher.checkAtStartup();
   if (start.outcome === 'restored') console.log(`MyStash: restored from backup ${start.from}; stash tokens were cleared, so members set up their Shortcut again`);
-  const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', timeZone, onTokenChange: () => publisher.publishNow() });
+  // HOUSEHOLD_FETCH_DENY: extra address ranges (comma-separated CIDRs) MyStash must never fetch from.
+  const safeFetch = createFetcher({ denyCidrs: String(env.HOUSEHOLD_FETCH_DENY || '').split(',').map((s) => s.trim()).filter(Boolean) });
+  const enricher = createEnricher({ store, safeFetch });
+  const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', timeZone, onTokenChange: () => publisher.publishNow(), onCaptured: () => enricher.kick() });
   app.init();
+  enricher.start();
   // A first snapshot at once on a fresh install. After a normal restart, changes made just before the stop may not
   // be published yet, so one is scheduled. (A restore has already adopted the restored snapshot as ours.)
   if (start.outcome === 'none') publisher.publishNow();
