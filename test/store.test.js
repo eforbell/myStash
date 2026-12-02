@@ -375,3 +375,24 @@ test('loadAll skips a dangling stash link', async (t) => {
   fs.symlinkSync(path.join(root, 'nowhere.json'), path.join(dir, 'stash.json'));
   assert.deepEqual(createStore({ root }).loadAll(), ['sam']);
 });
+
+test('a stash behind a link to nothing is unavailable, never read as empty and overwritten', async (t) => {
+  const root = tempRoot(t);
+  await createStore({ root }).change('sam', (s) => { s.counts.n = 7; });
+  const members = path.join(root, 'live', 'members');
+  // The member directory becomes a link to a place that is (for now) missing.
+  fs.renameSync(path.join(members, 'sam'), path.join(root, 'elsewhere'));
+  fs.symlinkSync(path.join(root, 'away'), path.join(members, 'sam'));
+  const store = createStore({ root });
+  assert.throws(() => store.read('sam'), { code: 'unavailable' });
+  await assert.rejects(store.change('sam', (s) => { s.counts.n = 0; }), { code: 'unavailable' });
+  // The target comes back: the stash is intact.
+  fs.renameSync(path.join(root, 'elsewhere'), path.join(root, 'away'));
+  assert.equal(store.read('sam').counts.n, 7);
+
+  // Same for stash.json itself as a dangling link.
+  const dir = path.join(members, 'riley');
+  fs.mkdirSync(dir);
+  fs.symlinkSync(path.join(root, 'gone.json'), path.join(dir, 'stash.json'));
+  assert.throws(() => createStore({ root }).read('riley'), { code: 'unavailable' });
+});

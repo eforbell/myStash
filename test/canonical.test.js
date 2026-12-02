@@ -84,3 +84,10 @@ test('apostrophes inside a URL are kept; one closing a quote is not', () => {
   assert.deepEqual(urlsInText("he said 'https://example.com/?q=can't' twice").map((u) => u.match), ["https://example.com/?q=can't"]);
   assert.deepEqual(urlsInText("https://example.com/?q=can't</p>").map((u) => u.match), ["https://example.com/?q=can't"]);
 });
+
+test('single-quoted URLs end at their closing quote', () => {
+  assert.deepEqual(urlsInText("'https://example.com/a','https://example.com/b'").map((u) => u.match),
+    ['https://example.com/a', 'https://example.com/b']);
+  assert.deepEqual(urlsInText("‘https://example.com/?q=can't’ and 'https://example.com/c'.").map((u) => u.match),
+    ["https://example.com/?q=can't", 'https://example.com/c']);
+});
