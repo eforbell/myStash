@@ -197,3 +197,11 @@ test('explicit delimiters fix the URL exactly, trailing punctuation inside them 
   // No wrapper: running-text trimming applies (a documented trade-off).
   assert.deepEqual(urlsInText(`Open ${u} now`).map((x) => x.match), ['https://example.com/api?cursor=next']);
 });
+
+test('the innermost wrapper decides, whatever sentence punctuation or outer wrappers follow it', () => {
+  const u = 'https://x.example/?c=next;';
+  assert.deepEqual(urlsInText(`“Open (${u})”`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`('${u}' was shared)`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`(https://x.com/a_(b) more)`).map((x) => x.match), ['https://x.com/a_(b)']);
+  assert.deepEqual(urlsInText(`(https://x.com/a_(b))`).map((x) => x.match), ['https://x.com/a_(b)']);
+});
