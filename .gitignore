@@ -1,4 +1,6 @@
 # Runtime data (docs/plan.md, "Storage"): never committed.
+live/
+history/
 data/
 # Local evaluation sets and backlog exports: never committed.
 eval/

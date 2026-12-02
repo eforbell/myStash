@@ -1,0 +1,217 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const { createApp, RATE } = require('../server');
+const { createStore } = require('../lib/store');
+const { createSuiteIdentity } = require('../lib/suite-identity');
+
+const ORIGIN = 'https://stash.example-tailnet.ts.net';
+const TAILNET = { SOVEREIGN_AUTH_MODE: 'tailnet', SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock', SOVEREIGN_HOMEBASE_UID: '998', APP_PUBLIC_URL: `${ORIGIN}/stash/` };
+const SAM = { userId: 'u-sam', memberId: 'm_sam', login: 'sam@example.com', name: 'Sam', role: 'parent' };
+const RILEY = { userId: 'u-riley', memberId: 'm_riley', login: 'riley@example.com', name: 'Riley', role: 'kid' };
+
+function snapshotOf(members) {
+  const list = members.map((m) => ({ status: 'active', epoch: 1, apps: ['my-stash'], ...m }));
+  return { current: () => ({ ok: true, snapshot: { members: list, byUserId: new Map(list.map((m) => [m.userId, m])) } }) };
+}
+const as = (m) => ({ 'x-sovereign-user-id': m.userId, 'x-sovereign-login': m.login });
+// What MyStash's own page sends for a write, in tailnet mode.
+const ownPage = { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };
+
+// A request with exactly these headers (no fetch-added ones).
+function send(base, method, p, headers = {}, body = null) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${base}${p}`, { method, headers }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+async function withApp(t, { env = {}, reader, now } = {}, fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mystash-server-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = createStore({ root });
+  const suite = createSuiteIdentity(env, { reader });
+  const app = createApp({ store, suite, publicUrl: env.APP_PUBLIC_URL || '/', now });
+  app.init();
+  const server = http.createServer(app.handle);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = (method, p, headers, body) => send(base, method, p, headers, body);
+  return fn({ call, store, root, restart: () => {
+    const again = createApp({ store: createStore({ root }), suite, publicUrl: env.APP_PUBLIC_URL || '/', now });
+    again.init();
+    return again;
+  } });
+}
+
+const json = (value) => JSON.stringify(value);
+const intake = (token, key, body, type = 'application/json') => ['POST', '/api/intake',
+  { authorization: `Bearer ${token}`, 'idempotency-key': key, 'content-type': type }, body];
+
+test('local mode: issue a token, stash by token, and list it', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    assert.equal((await call('GET', '/api/health')).json.ok, true);
+    const issued = await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}');
+    assert.equal(issued.status, 201);
+    assert.match(issued.json.token, /^ms1_/);
+    assert.equal(issued.json.intakeUrl, '/api/intake');
+
+    const res = await call(...intake(issued.json.token, 'share-0001', json({ url: 'https://example.com/a?utm_source=x', text: 'A caption', priority: 'week' })));
+    assert.equal(res.status, 202);
+    assert.deepEqual(res.json, { ok: true, open: '/' }, 'the receipt says nothing about the item');
+
+    const list = await call('GET', '/api/items');
+    assert.equal(list.json.items.length, 1);
+    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['capturedAt', 'category', 'id', 'kind', 'priority', 'reshares', 'sharedText', 'title', 'url']);
+    assert.equal(list.json.items[0].url, 'https://example.com/a?utm_source=x');
+    assert.equal(list.json.items[0].priority, 'week');
+    assert.ok(list.json.token.issuedAt);
+  });
+});
+
+test('a retried share adds nothing; a new share of the same URL is a reshare, with the same receipt', async (t) => {
+  await withApp(t, {}, async ({ call, store }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const body = json({ url: 'https://example.com/a' });
+    const first = await call(...intake(token, 'share-0001', body));
+    const retry = await call(...intake(token, 'share-0001', body));
+    const again = await call(...intake(token, 'share-0002', body));
+    assert.deepEqual([first.json, retry.json, again.json], [first.json, first.json, first.json]);
+    const state = store.read('local');
+    assert.equal(state.items.length, 1);
+    assert.equal(state.items[0].reshares, 1);
+    assert.equal(state.version, 3, 'token, first share, reshare: the retry committed nothing');
+  });
+});
+
+test('forms work as well as JSON; files are refused until they are supported', async (t) => {
+  await withApp(t, {}, async ({ call, store }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const form = new URLSearchParams({ text: 'Read later: https://example.com/form', priority: 'today' }).toString();
+    assert.equal((await call(...intake(token, 'share-form1', form, 'application/x-www-form-urlencoded'))).status, 202);
+
+    const multi = new FormData();
+    multi.set('url', 'https://example.com/multi');
+    const req = new Request('http://x/', { method: 'POST', body: multi });
+    const bytes = Buffer.from(await req.arrayBuffer());
+    assert.equal((await call(...intake(token, 'share-multi', bytes, req.headers.get('content-type')))).status, 202);
+
+    const withFile = new FormData();
+    withFile.set('file', new Blob(['%PDF-1.4'], { type: 'application/pdf' }), 'a.pdf');
+    const fileReq = new Request('http://x/', { method: 'POST', body: withFile });
+    const refused = await call(...intake(token, 'share-file1', Buffer.from(await fileReq.arrayBuffer()), fileReq.headers.get('content-type')));
+    assert.equal(refused.status, 415);
+    assert.equal(refused.json.code, 'no_files_yet');
+
+    const urls = store.read('local').items.map((i) => i.url);
+    assert.deepEqual(urls, ['https://example.com/form', 'https://example.com/multi']);
+  });
+});
+
+test('the token route refuses what it should, with a reason', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const ok = json({ url: 'https://example.com/a' });
+    const cases = [
+      [['POST', '/api/intake', { 'idempotency-key': 'share-0001', 'content-type': 'application/json' }, ok], 401, 'bad_token'],
+      [intake('ms1_' + 'A'.repeat(43), 'share-0001', ok), 401, 'bad_token'],
+      [intake('not-a-token', 'share-0001', ok), 401, 'bad_token'],
+      [['POST', '/api/intake', { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ok], 400, 'key_required'],
+      [['POST', '/api/intake', { authorization: `Bearer ${token}`, 'idempotency-key': 'share-0001', 'content-type': 'application/json', origin: 'https://evil.example' }, ok], 403, 'not_for_browsers'],
+      [intake(token, 'share-0001', json({ url: 'ftp://example.com/' })), 400, 'bad_url'],
+      [intake(token, 'share-0001', '{nope'), 400, 'bad_json'],
+      [intake(token, 'share-0001', 'url=x', 'text/plain'), 415, 'bad_type'],
+      [intake(token, 'bad key', ok), 400, 'bad_key'],
+      [intake(token, 'share-0002', json({ text: 'x'.repeat(70 * 1024) })), 413, 'too_large'],
+    ];
+    for (const [request, status, code] of cases) {
+      const res = await call(...request);
+      assert.equal(res.status, status, code);
+      assert.equal(res.json.code, code);
+    }
+  });
+});
+
+test('a replaced token stops working at once, and after a restart', async (t) => {
+  await withApp(t, {}, async ({ call, restart }) => {
+    const first = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
+    const second = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
+    const body = json({ url: 'https://example.com/a' });
+    assert.equal((await call(...intake(first, 'share-0001', body))).status, 401);
+    assert.equal((await call(...intake(second, 'share-0002', body))).status, 202);
+    // A fresh app indexes tokens from disk: the new one works, the old one doesn't.
+    const again = restart();
+    const server = http.createServer(again.handle);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await send(base, ...intake(second, 'share-0003', body))).status, 202);
+    assert.equal((await send(base, ...intake(first, 'share-0004', body))).status, 401);
+  });
+});
+
+test('shares are rate-limited per token', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  await withApp(t, { now: () => clock }, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    for (let i = 0; i < RATE.max; i += 1) {
+      assert.equal((await call(...intake(token, `share-${String(i).padStart(4, '0')}`, json({ text: `note ${i}` })))).status, 202);
+    }
+    const over = await call(...intake(token, 'share-over', json({ text: 'one more' })));
+    assert.equal(over.status, 429);
+    clock += RATE.windowMs;
+    assert.equal((await call(...intake(token, 'share-later', json({ text: 'later' })))).status, 202);
+  });
+});
+
+test('tailnet mode: each member reaches only their own stash; the token route needs no identity', async (t) => {
+  const reader = snapshotOf([SAM, RILEY]);
+  await withApp(t, { env: TAILNET, reader }, async ({ call, store }) => {
+    const issue = (m) => call('POST', '/api/token', { ...as(m), ...ownPage, 'content-type': 'application/json' }, '{}');
+    const samToken = (await issue(SAM)).json.token;
+    assert.match(samToken, /^ms1_/);
+    // A tagged device or a Shortcut: no identity headers, no origin. The token alone decides.
+    assert.equal((await call(...intake(samToken, 'share-0001', json({ url: 'https://example.com/sam' })))).status, 202);
+    const rileyAdd = await call('POST', '/api/items', { ...as(RILEY), ...ownPage, 'content-type': 'application/json' }, json({ url: 'https://example.com/riley' }));
+    assert.equal(rileyAdd.status, 201);
+
+    const samList = await call('GET', '/api/items', { ...as(SAM), 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' });
+    assert.deepEqual(samList.json.items.map((i) => i.url), ['https://example.com/sam']);
+    assert.deepEqual(store.read('m_riley').items.map((i) => i.url), ['https://example.com/riley']);
+  });
+});
+
+test('tailnet mode: the household gate still guards everything but health and the token route', async (t) => {
+  const reader = snapshotOf([SAM]);
+  await withApp(t, { env: TAILNET, reader }, async ({ call }) => {
+    assert.equal((await call('GET', '/api/health')).status, 200);
+    // No identity.
+    assert.equal((await call('GET', '/api/items', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })).status, 403);
+    // A write from another origin, or with no origin, is refused even for a member.
+    const write = (headers) => call('POST', '/api/items', { ...as(SAM), 'content-type': 'application/json', ...headers }, json({ text: 'x' }));
+    assert.equal((await write({ origin: 'https://evil.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })).status, 403);
+    assert.equal((await write({})).status, 403);
+    // A navigation to the API is refused.
+    assert.equal((await call('GET', '/api/items', { ...as(SAM), 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' })).status, 403);
+    // Only the exact token route is exempt.
+    assert.equal((await call('GET', '/api/intake', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })).status, 403);
+    assert.equal((await call('POST', '/api/intake/x', { 'content-type': 'application/json' }, '{}')).status, 403);
+  });
+});
