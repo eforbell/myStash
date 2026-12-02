@@ -107,11 +107,14 @@ test('a long list of quoted URLs is read in linear time', () => {
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 100, '4,000 quoted URLs in under 100 ms');
 });
 
-test('an unmatched bracket inside a quoted URL never swallows the URLs after it', () => {
-  assert.deepEqual(urlsInText("'https://example.com/search?q=(','https://example.org/next'").map((u) => u.match),
-    ['https://example.com/search?q=(', 'https://example.org/next']);
+test('a quoted list whose boundaries hide inside an unclosed bracket is rejected, never guessed', () => {
+  // Is the `(` unmatched in the first item, or is the list inside one URL's query? Ambiguous: no URL at all.
+  assert.deepEqual(urlsInText("'https://example.com/search?q=(','https://example.org/next'"), []);
   const many = ["'https://example.com/search?q=('"].concat(Array.from({ length: 200 }, (_, i) => `'https://example.org/${i}'`)).join(',');
-  assert.equal(urlsInText(many).length, 201);
+  assert.deepEqual(urlsInText(many), []);
+  // With a space after the separator, the items are separate pieces and nothing is ambiguous.
+  assert.deepEqual(urlsInText("'https://example.com/search?q=(', 'https://example.org/next'").map((u) => u.match),
+    ['https://example.com/search?q=(', 'https://example.org/next']);
   assert.deepEqual(urlsInText("'https://example.com/p?f=('Milk]','Cheese')'").map((u) => u.match),
     ["https://example.com/p?f=('Milk]','Cheese')"]);
 });
@@ -166,4 +169,15 @@ test('an oversized quoted URL is rejected and never hides the next one', () => {
   const over = `https://example.com/${'e'.repeat(4097 - 'https://example.com/'.length)}`;
   assert.equal(over.length, 4097);
   assert.deepEqual(urlsInText(`'${over}','https://example.org/next'`).map((u) => u.match), ['https://example.org/next']);
+});
+
+test('a quoted list inside a URL\'s own query is never split', () => {
+  const u = "https://example.com/?q=('https://a.example/x','https://b.example/y')";
+  assert.deepEqual(urlsInText(`see ${u} now`).map((x) => x.match), [u]);
+  assert.deepEqual(urlsInText(`see ${u}&data=${'z'.repeat(4096)} now`), []);
+  assert.deepEqual(urlsInText(`'${u}','https://c.example/'`).map((x) => x.match), [u, 'https://c.example/']);
+});
+
+test('the size cap counts the text as sent, whitespace included', () => {
+  assert.deepEqual(urlsInText(`${' '.repeat(256 * 1024)}https://example.com/`), []);
 });
