@@ -71,11 +71,11 @@ test('markup never becomes part of a standalone URL', () => {
   assert.deepEqual(urlsInText('https://example.com</p>').map((u) => u.match), ['https://example.com']);
 });
 
-test('a long run of brackets is trimmed in linear time', () => {
-  const text = `see https://example.com/${']'.repeat(20000)}`;
+test('a run longer than the limit is rejected quickly, never trimmed into a URL', () => {
+  const text = `see https://example.com/${']'.repeat(20000)} and https://example.com/b`;
   const started = process.hrtime.bigint();
-  assert.deepEqual(urlsInText(text).map((u) => u.match), ['https://example.com/']);
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 50, 'trimming 20,000 brackets takes under 50 ms');
+  assert.deepEqual(urlsInText(text).map((u) => u.match), ['https://example.com/b']);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 50, 'under 50 ms');
 });
 
 test('apostrophes inside a URL are kept; one closing a quote is not', () => {
@@ -127,4 +127,43 @@ test('a URL longer than the limit is rejected, never cut down to a shorter one',
 test('a closing quote before sentence punctuation still closes', () => {
   const url = "https://example.com/Products?$filter=Name%20in%20('Milk','Cheese')";
   assert.deepEqual(urlsInText(`I sent '${url}'. Then more.`).map((u) => u.match), [url]);
+});
+
+test('a quoted URL with balanced brackets is never cut at a quote inside it', () => {
+  const u = "https://x.com/p?f=('Milk','Cheese')";
+  for (const text of [`<a href='${u}'>x</a>`, `"'${u}'"`, `“'${u}'” ok`, `'${u}'!!`, `'${u}'...`, `'${u}'?)`]) {
+    assert.deepEqual(urlsInText(text).map((x) => x.match), [u], text);
+  }
+});
+
+test('a closing bracket is kept when it pairs with one inside the URL, wherever stray ones are', () => {
+  assert.deepEqual(urlsInText('see https://x.com/a)(b) ok').map((u) => u.match), ['https://x.com/a)(b)']);
+  assert.deepEqual(urlsInText('see https://x.com/?r=[0,1)&s=(2) ok').map((u) => u.match), ['https://x.com/?r=[0,1)&s=(2)']);
+  assert.deepEqual(urlsInText('read https://en.wikipedia.org/wiki/:)_(emoticon) today').map((u) => u.match),
+    ['https://en.wikipedia.org/wiki/:)_(emoticon)']);
+});
+
+test('an oversized URL is rejected whatever surrounds it, standalone included', () => {
+  const long = `https://example.com/${'b'.repeat(5000)}`;
+  assert.deepEqual(urlsInText(`'https://x.com/f(a',${long.slice(8)})'`).map((u) => u.match).filter((m) => m.includes('f(a')), []);
+  const edge = `https://example.com/${'a'.repeat(4096 - 'https://example.com/'.length)}!`;
+  assert.equal(edge.length, 4097);
+  assert.deepEqual(urlsInText(edge), []);
+});
+
+test('adversarial quoted input stays fast, and text over the size cap is refused', () => {
+  const gen = "'http://x(',".repeat(800 * 1024 / 12);
+  assert.deepEqual(urlsInText(gen), [], 'over the 256 KiB cap');
+  const started = process.hrtime.bigint();
+  urlsInText("'http://x(',".repeat(250 * 1024 / 12));
+  urlsInText("'http://x[';".repeat(250 * 1024 / 12));
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 400, 'two 250 KB adversarial texts in under 400 ms');
+});
+
+test('an oversized quoted URL is rejected and never hides the next one', () => {
+  const big = `https://example.com/p?f=('Milk','Cheese')&data=${'d'.repeat(5000)}`;
+  assert.deepEqual(urlsInText(`'${big}'`), []);
+  const over = `https://example.com/${'e'.repeat(4097 - 'https://example.com/'.length)}`;
+  assert.equal(over.length, 4097);
+  assert.deepEqual(urlsInText(`'${over}','https://example.org/next'`).map((u) => u.match), ['https://example.org/next']);
 });
