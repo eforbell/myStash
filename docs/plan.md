@@ -1,7 +1,6 @@
 # Plan: MyStash — stash it now, follow through later
 
-Status: draft plan, not built. Revised after Codex review round 1 (see the end). Open questions at the end need
-answers before building starts.
+Status: approved plan, not built. Revised through Codex review round 2 (see the end).
 
 ## Why
 
@@ -38,8 +37,7 @@ These come from the brief. The rest are recommendations and are marked as such.
 - **Its own hostname** (recommended). A stash holds private PDFs and reading history. Home Base gives sensitive
   apps (Pulse, Helm, Home Source) their own hostname with `dedicatedHostname: true`, so their pages and files
   never share an origin with the other apps. MyStash should get one too.
-- **One stash per member, private.** Nobody else sees another member's items, including parents (open question
-  Q7 on whether that holds for kids).
+- **One stash per member, private.** Nobody else sees another member's items, including parents.
 - **Most stashing comes from the iOS share sheet.**
 - **The classifier is shaped like `/v1/decisions`**, and a local, compatible server is preferred.
 - **AI stays a silent classifier.** It picks a category, an urgency and a format from fixed lists, with
@@ -96,7 +94,7 @@ The dedup key is deliberately cautious, because merging two different pages is w
      first deployed slice, and it tests the whole flow before any native work. A Shortcut menu is clunky, and
      Shortcuts can't queue a share when the phone is off the tailnet.
    - **Step 2, a native share extension:** recommended inside the **Home Base app** (sovereignShell), not a new
-     app (open question Q2). The Home Base app already knows the household's address, already pins household
+     app. The Home Base app already knows the household's address, already pins household
      trust, and is already installed for everyone who has joined. A third TestFlight app would bring a new App
      ID and App Store Connect record without buying anything here. The share sheet would show the Home Base icon
      labeled "MyStash". The extension gives:
@@ -127,24 +125,36 @@ So `POST /api/intake` is a **token route**, built the way Remind Me's `POST /api
   request, as it does now; the tailnet stays the transport. The origin check is enforced in the app, by the suite
   guard middleware. So the exception is in the app: one exact method and path, `POST /api/intake`, is routed
   ahead of the guard. Nothing else is exempt, not even `GET /api/intake` or `POST /api/intake/…`.
-- **Token before body.** The route reads `Authorization: Bearer <token>` and checks it before parsing the body.
-  A request without a valid token is refused before any upload is read.
-- **The token picks the member.** Each member has one stash token, shown on Settings as a QR code and copyable
-  text. The member can replace it. The server stores only a hash.
+- **Token before the app parses anything.** The route reads `Authorization: Bearer <token>` and checks it before
+  the app parses the body. A request without a valid token is refused without the app reading the upload. nginx
+  may already have buffered the body by then (up to `clientMaxBodySize`), which is acceptable, since nginx caps
+  it.
+- **The token picks the member.** Each member has one stash token. The server stores only its hash, so the token
+  is shown **once**, as a QR code and copyable text, when it is issued or replaced. Settings can replace it but
+  can never show it again.
 - **Add-only, and no oracle.** The route can add an item, or reshare an existing one (which only restarts its
   heat clock, or restores it from the Locker). It never returns an item id, a title or whether the URL was
   already there. Every success is the same receipt: `202 {"ok":true,"open":"<stash URL>"}`. A leaked token can at
   worst fill a stash with junk, which the member can see and jettison. Replacing the token stops it.
 - **Limits:** per-token rate limit; body cap at the file cap plus a margin, enforced by nginx
   (`clientMaxBodySize`) and again by the app.
-- **Idempotency:** the client may send `Idempotency-Key`. A repeat with the same key and the same member within
-  24 h returns the same receipt and adds nothing, so a retried upload never stashes twice.
+- **Idempotency:** every client sends an `Idempotency-Key` header (the Shortcut, the CLI, the native queue and
+  the browser page alike). The client generates one key per capture before the first send, and reuses it for
+  every retry of that capture. The server checks the key **inside the same member commit** that adds the item.
+  It keeps each key for 30 days, whatever happens to the token in that time. That is longer than any client
+  retries: the native queue gives up after 14 days and tells you so. A repeat returns the same receipt and adds
+  nothing. Two retries that arrive at once are serialized by the member chain. Tests cover a lost receipt
+  followed by a late retry, and two concurrent retries.
 
 The browser's own adds (paste box, file picker, bookmarklet page) go through the member-authenticated
 `POST /api/items`. That route keeps the guard's exact-`Origin` check, and multipart is allowed there explicitly.
 
-A test through the **generated** ingress (as Home Watch did for its probe routes) proves three things: a valid
-origin-less token POST works, a tokenless one is refused, and neighboring routes are still gated.
+A test through the **generated** ingress (as Home Watch did for its probe routes) proves four things:
+
+- a valid origin-less token POST works;
+- a tokenless one is refused;
+- a token POST from a tagged tailnet device with no member identity works, and gets nothing else;
+- neighboring routes are still gated.
 
 ### The Shortcut
 
@@ -154,11 +164,11 @@ The contract the Shortcut and the CLI share, as `multipart/form-data`:
 |---|---|
 | A URL (with or without text) | `url`, plus `text` when the app shared a caption |
 | Text only | `text`. If it contains exactly one URL, the server treats it as that URL, with the rest as `text` |
-| A file (PDF, image) | `file`, plus `name` |
-| Any of them | `priority` (`today`, `week`, `someday`, or empty), `idempotency` (a random key) |
+| A file (PDF, image) | `file`, plus `name`. **From slice 8**; until then the Shortcut accepts URLs and text only |
+| Any of them | `priority` (`today`, `week`, `someday`, or empty), plus the `Idempotency-Key` header |
 
-- **Setup:** the install page on Settings shows the household's stash URL and the member's token as one QR code
-  and text. The Shortcut asks for both on first run (an "Import Question"), so nothing is baked into the shared
+- **Setup:** when the token is issued, the page shows the household's stash URL and the token as one QR code and
+  text. The Shortcut asks for both on first run (an "Import Question"), so nothing is baked into the shared
   Shortcut.
 - **What you see:** on success, a notification, "Stashed." On failure, a notification saying why in plain words:
   "Not on the home network", "Stash token was replaced — set it up again" or "Too big (25 MB max)". Nothing is
@@ -187,19 +197,23 @@ Built in phase 2, after the Shortcut has proved the flow.
 ### What the browser add returns
 
 `POST /api/items` returns `201` with the item once it is committed (see "Storage"). Enrichment and classification
-run afterwards. Stashing never waits on a page fetch or a model call. The native extension's suggestion chip uses
-`GET /api/items/:id/suggestion` only on the member-authenticated path. On the token path it shows no chip.
+run afterwards. Stashing never waits on a page fetch or a model call.
+
+The native sheet's suggested-category chip needs an item id, and the token route deliberately returns none. So
+the chip exists only if spike S1 adopts a member-authenticated native write path. Otherwise the sheet shows no
+chip, and the suggestion waits in the stash.
 
 ## Enrichment
 
-Background workers in the app process. Work is recorded on the item itself (`work`), so after a restart the
-workers rebuild their queue from the committed items. There is no separate queue to lose. They take items in
-capture order, at most 2 fetches at once across the whole household, and one at a time per member.
+Background workers in the app process. Work is recorded on the item itself (`work`). At startup the app loads
+**every** member's store and rebuilds the queue from the committed items, so no work waits until someone opens
+their stash. There is no separate queue to lose. Workers take items in capture order, at most 2 fetches at once
+across the whole household, and one at a time per member.
 
 ### One outbound fetch policy
 
-Every request the server makes goes through one function: the shared URL, every redirect, oEmbed endpoints,
-lead images and favicons. That function:
+Every request **derived from content** goes through one function: the shared URL, every redirect, oEmbed
+endpoints, lead images and favicons. That function:
 
 - allows `https` and `http` only, ports 80 and 443 only, and refuses URLs with a username or password;
 - resolves DNS, normalizes each address (including IPv4-mapped and NAT64 IPv6 forms) and allows only global
@@ -215,6 +229,12 @@ HTML and PDF parsers never fetch anything themselves. PDF text extraction runs a
 timeout and a memory limit. If the household firewall can stop the app's user from reaching the LAN, that is a
 second layer. It is noted for the operator, not relied on.
 
+**Operator-configured services are separate.** The decisions endpoint, Remind Me and Home Push are on the tailnet
+or loopback, which the content policy refuses. They go through a second client that only reaches the exact
+origins set in env, never follows a redirect, and is never given a URL taken from content.
+
+Everything enrichment stores counts against the member's quota (see "Quota"), by actual bytes written.
+
 ### Links
 
 - **Read the metadata,** in order of trust: oEmbed where the site has it, then Open Graph and Twitter Card tags,
@@ -224,13 +244,16 @@ second layer. It is noted for the operator, not relied on.
     The text that iOS shares along with an X link is often the best title anyway.
   - YouTube uses oEmbed: title, channel, thumbnail.
   - Paywalled pages keep whatever their metadata says.
-- **If the URL turns out to be a PDF** (by the response's bytes, after redirects), it is handled as a file, and
-  it counts as private for the classifier (see "Privacy").
+- **If the URL turns out to be a PDF** (by the response's bytes, after redirects), the item stays `kind: link`, so
+  URL dedup still works. The PDF is attached to it as the reader's document, and its text is extracted as for
+  files (from slice 8).
 - **Keep a readable snapshot** using Mozilla Readability on the fetched HTML. It is stored with the item so that
   reading still works after the page changes, moves or disappears. The snapshot is **sanitized** on the server
-  with DOMPurify, using an allow-list: text structure, lists, tables, code, quotes, `a href` (http/https only),
-  and `img` only for the cached lead image. No scripts, styles, forms, iframes, `srcset`, `base` or event
-  handlers. See "Reading" for how it is shown.
+  with DOMPurify, using an allow-list: text structure, lists, tables, code, quotes, and `img` only for the cached
+  lead image. No scripts, styles, forms, iframes, `srcset`, `base` or event handlers.
+- **Links inside the snapshot** are taken out of it. Their text stays, marked with a number, and each `http`/`https`
+  target goes to a list the Reader shows in its own trusted chrome, as "Links in this article". The sandboxed
+  frame therefore contains nothing clickable. See "Reading".
 - **Estimate reading time** from the snapshot's word count.
 
 ### Files
@@ -317,42 +340,63 @@ One request per item, with four questions:
 | `has_deadline` | `predicate` | "Does this mention a date by which something must be done or attended?" |
 
 Since `unsorted` is always present, `category` always has at least two options, as a choice question requires.
-With no visible categories, the question is left out.
+With no visible categories, the `category` question is left out and the request has three questions. Choice
+values are stable ids (`cat_7`, `week`), never display names, so renaming a category doesn't change what the model
+is choosing between. Each question has fixed `instructions`, kept in one file.
 
-The `input` is one user message whose content is a single `{"type": "input_json", "data": {...}}` part. It holds
-the title, the site, the description, the shared text, format hints from oEmbed or JSON-LD, and the first ~1,500
-characters of readable text, all limited by the privacy policy below. A fixture of the full request and of a
-mixed response lives in `test/fixtures/decisions/`, and both providers are tested against it.
+The `input` is one user message whose content is a single `{"type": "input_json", "data": {...}}` part, built by
+the one payload builder described under "Privacy". Fixtures of a four-question and a three-question request, and
+of mixed responses, live in `test/fixtures/decisions/`. Both providers are tested against them.
 
-**Reading the answers.** Answers are decoded by `name` and checked against their `type`. A `refusal` is per
-question: a refused `priority` can come with a usable `category`. A `choice` gives `choice`, `probabilities` and
-`confidence`. A `predicate` gives `probability` only. A timeout (10 s) or a malformed response means no answers
-at all.
+**Reading the answers.** Each answer is checked against the request: its `name` was asked, its `type` matches,
+its `choice` is one of that question's values, and its probabilities are in [0, 1] and sum to about 1.
 
-**The acceptance rule** is per question and per provider, and it is set from data, not assumed. In phase 1, the
-category is auto-applied when `confidence ≥ STASH_ACCEPT_CONFIDENCE` (default 0.80) **and** the top choice isn't
-`unsorted`. Neither number is assumed to mean "right 80% of the time". For every answer, MyStash records the
-provider, the model, the full probabilities, the confidence, whether it was auto-applied, and the label the item
-ends with: your correction, or the answer standing for 7 days. A small report shows, for a threshold on a
-held-out set, **accuracy among auto-applied items** and **the share of items auto-applied**. The threshold is
-tuned from that.
+- An answer that fails a check, or is a `refusal`, is dropped **on its own**: a refused `priority` can come with a
+  usable `category`.
+- An HTTP error, a timeout (10 s), or a body that isn't a decisions response drops **all** answers. The item gets
+  one retry 10 min later, then stays unsorted.
+- A `choice` gives `choice`, `probabilities` and `confidence`. A `predicate` gives `probability` only.
+
+**The acceptance rule** is set from data, not assumed. **Every provider and model starts suggestion-only:**
+nothing is auto-applied until it has passed on the hand-labeled evaluation set (see "Phase 0"). Passing means at
+least 90% accuracy among the items it would auto-apply, while auto-applying at least 60% of them, at a chosen
+`confidence` threshold (`STASH_ACCEPT_CONFIDENCE`). Changing `DECISIONS_MODEL` or the provider puts it back to
+suggestion-only. Even then, only the **category** is auto-applied, and only when the top choice isn't `unsorted`.
+
+For every answer, MyStash records the provider, the model, the full probabilities, the confidence and whether it
+was auto-applied. An item's final category counts as a **label** only if you touched it: you corrected it,
+accepted it, or opened the item and left the category as it was. An answer that nobody looked at isn't evidence,
+so silence never counts as agreement. A small report shows, from those labels, accuracy among auto-applied items
+and the share auto-applied.
+
+Before applying an answer, the worker re-checks it against the item's current `version` and the current category
+list (see "Precedence"). Accepting a suggestion from the UI sends the item's `version` the same way.
 
 ### Privacy: the operator opts in
 
 The default is **`DECISIONS_PROVIDER=off`**: no model, and everything is sorted by you and by learned rules. This
 follows Home Source's MagicIndex, where `MAGICINDEX_PROVIDER` is off until the operator sets it.
 
-Configuring a provider is the opt-in. With any provider on, hosted or local, a request carries:
+Configuring a provider is the opt-in. With any provider on, hosted or local, **one payload builder** makes every
+request. Each field has its own cap, and the whole payload is capped at 4,000 characters:
 
-- the title, site, description and format hints;
-- the shared text;
-- a short excerpt (the first ~1,500 characters) of the readable text, **including a PDF's text and a note's text**;
-- the URL as `scheme://host/path`. The query and fragment are dropped, because they add nothing to sorting and
-  can carry signatures or tokens;
-- your five most recent corrections, as title plus the category picked.
+| Field | Cap |
+|---|---|
+| Title, site | 300 characters each |
+| Description, format hints | 500 |
+| Shared text (only for links: a caption that came with the URL) | 500 |
+| Excerpt: the readable text of a page, **a PDF's text or a note's text**. Notes and PDFs reach the model only through this field | 1,500 |
+| URL, as `scheme://host/path` | 300 |
+| Your five most recent corrections, as title plus the category picked | 5 × 120 |
 
-Nothing else goes: no whole documents, no files, no images, and nothing from other members' stashes. A test pins
-the payload to exactly these fields and the excerpt cap.
+- **One URL rule everywhere.** The query and fragment are dropped from the URL field **and from any URL found in
+  another field's text**. They add nothing to sorting and can carry signatures or tokens.
+- **The opt-in is checked when each request is sent,** not when work is queued. So turning the provider off
+  stops requests at once, including during spike S2.
+- Nothing else goes: no whole documents, no files, no images, nothing from other members' stashes.
+- Tests pin both cases:
+  - a full request fixture, with every cap and the URL rule exercised;
+  - **zero** calls to a provider while it is off.
 
 Settings shows members which provider is on, in one line: "Sorting uses <model> at <host>" or "Sorting by model
 is off". That way nobody is surprised where their excerpts go.
@@ -374,9 +418,9 @@ details. What MyStash needs from it:
 - **A predicate** is a two-option choice ("yes"/"no"). A `score`, if ever used, follows the hosted definition.
 - **`confidence`** comes from the normalized distribution (top probability, by default), and is calibrated
   against household labels before anything is auto-applied with it.
-- **Answers keep the hosted schema.** A backend that can't score sequences doesn't become a server that sends
-  `confidence: null`. MyStash's provider adapter marks those answers "unscored", and an unscored answer is only
-  ever a suggestion.
+- **Score or refuse.** Answers keep the hosted schema, numeric `confidence` included. A backend that can't score
+  a question's candidates answers that question with a `refusal`. It never invents a `confidence`, and never
+  sends `null`. MyStash treats the refusal like any other: no suggestion.
 
 Llama.cpp's server, vLLM and current Ollama all document log-probabilities. Spike S2 checks the installed
 version against the full candidate set. homeDecide is its own plan and repo. MyStash works without it, with
@@ -413,10 +457,14 @@ So a today item that has been ignored for a week is ice cold. A someday item coo
 |---|---|---|
 | Capture | now | `b` |
 | Backlog import | the message's original date | `b` (someday), so old items arrive already cool |
-| Reshare | now | `max(current heat, b)` |
-| You set or accept a priority | now | `max(current heat, new b)` |
-| Restore from the Locker | now | `b` |
-| Opening, reading | unchanged | unchanged |
+| Reshare of an active item | now | `max(curve heat, b)` |
+| Any change of the effective priority: set, accept, or clear (which falls back to someday) | now | `max(curve heat, new b)` |
+| Restore from the Locker, including by resharing a Locker item | now | `b` |
+| Pin, unpin, deadline edits, opening, reading | unchanged | unchanged |
+
+"Curve heat" is the heat from the curve alone, **without** the pin and deadline floors. That way a temporary
+floor is never baked into the next epoch. A URL has at most one item, whether active or in the Locker. So a
+reshare matches one item, and if that item is in the Locker the reshare is a restore.
 
 In the first version, opening an item doesn't change its heat at all. It is counted (`opens`) and shown on the
 item. Starting to read shows intent, but not urgency. If the counts show otherwise, a later version can add a
@@ -446,9 +494,17 @@ Four bands, used for color and for grouping on phones. Ranges include their lowe
 | Cooling | [0.2, 0.45) | slate blue |
 | Adrift | [0, 0.2) | grey, faded |
 
-The item stores `adriftSince`, the start of its current unbroken Adrift stretch. It is computed from the curve,
-so it doesn't depend on when anyone looked. Every item can say why it has its heat, in one line made from a
-template: "Hot — you said *this week*, 9 days ago", "Adrift — *someday*, untouched for 4 months", "Hot — the
+**`adriftSince`** is the start of the current unbroken Adrift stretch. It is computed, not stored, from the item's
+**current** fields, so it doesn't depend on when anyone looked:
+
+- From the curve alone, an item becomes Adrift at `t = 2H + H·log₂5` after its epoch: 4.3 days for today, 30 days
+  for week, 130 days for someday.
+- A passed deadline makes it Adrift at the deadline, if that is earlier.
+- A pin means it isn't Adrift at all.
+- After an edit (pin removed, deadline changed), the stretch is recomputed from the new fields as if they had
+  always held.
+
+Every item can say why it has its heat, in one line made from a template: "Hot — you said *this week*, 9 days ago", "Adrift — *someday*, untouched for 4 months", "Hot — the
 event is tomorrow".
 
 The horizons, baselines and band edges are constants in one file, with table-driven tests. They will be tuned
@@ -467,31 +523,33 @@ Both move the item to the **Locker** (`state: locker`), in the same single commi
 the Locker it is hidden from the stash and can be restored for 30 days. After that it is purged: first the item's
 record is removed, then its snapshot and files are deleted.
 
-Jettisoning also cancels the item's Remind Me reminder. The cancel is recorded as owed work in the same commit,
-and it is retried until Remind Me confirms it, so a crash or a Remind Me restart can't leave a stray nag.
+Jettisoning also cancels the item's Remind Me reminder, as described under "Nag me". The cancel is recorded in the
+same commit, and it outlives the item's purge until Remind Me confirms it.
 
-By default nothing is kept after the purge. Q5 asks whether you'd like a **Logbook**: just the title, the link
-and the date for items marked Done, so "where was that article…" can be answered months later.
+Nothing is kept after the purge. A **Logbook** (just the title, the link and the date of items marked Done) is a
+possible later addition.
 
 The counts of Done and Overboard per month feed one small line on the page: "This month: 14 done, 22 overboard,
 9 new." It is an honest score, not a goal.
 
 ### Auto-decay: the Overboard review
 
-Once a week (on a day the member picks, Sunday morning by default), the review collects:
+Once a week (on a day the member picks, Sunday morning by default), the review collects items that pass **one
+eligibility check**. Building the screen and applying it both use the same function:
 
-- unpinned items that have been Adrift for 14 days or more,
-- items whose deadline has passed,
-- except items whose `reviewKeptUntil` is still in the future.
+- the item is active (not in the Locker), **and**
+- it is not pinned, **and**
+- its `reviewKeptUntil` is unset or past, **and**
+- either its deadline has passed, or `adriftSince` is 14 days ago or more.
 
 It shows one screen listing them, with "Jettison all" and a "Keep" toggle per item.
 
 - **Keep** sets `reviewKeptUntil` to 30 days from now. It doesn't change the priority or the heat.
-- **Jettison all** sends the list of item ids and their versions. The server re-checks each one, and skips any
-  item that has warmed up, been pinned or changed since the screen was built. The result says how many were
-  skipped and why.
+- **Jettison all** sends the item ids and their versions. The server runs the same eligibility check on each one,
+  in the member chain, and also requires the version to be unchanged. Items that fail are skipped, and the result
+  says how many and why.
 
-The review is only ever a suggestion (Q6 asks whether you'd like an automatic version). Nothing leaves the stash
+The review is only ever a suggestion. Nothing leaves the stash
 unless you confirm it.
 
 An optional weekly push says "8 items are adrift — review?" with a link to the review. It goes through Home
@@ -503,23 +561,38 @@ Push, through `PUSH_BASE_URL` like every other app.
 
 - the title is "Read: <item title>", and the link opens the item in MyStash;
 - the time comes from the effective priority, always in the future:
-  - today: 8 pm today, or the next quarter hour plus 1 hour if it's already past 8 pm;
+  - today: 8 pm today if that is still ahead; at or after 8 pm, the next quarter hour plus 1 hour;
   - week: the next Saturday at 10 am that is at least 12 h away;
   - someday: 9 am on the first of next month.
-  All three can be changed;
+  All three can be changed. The server checks a custom time: in the future, on a quarter hour (Remind Me's rule),
+  and within a year;
 - optionally "Until acknowledged", so Remind Me's acknowledge and snooze work as usual.
 
-The reminder lives in Remind Me and is handled there, with snooze and Got it. MyStash keeps its id and cancels it
-when the item is jettisoned.
+The reminder lives in Remind Me and is handled there, with snooze and Got it. MyStash cancels it when the item is
+jettisoned.
+
+**Intent first, calls after.** MyStash never calls Remind Me from a request handler. It records what it wants,
+then a worker makes it so:
+
+- The item holds `reminder: {gen, want, time, state}`, where `want` is `on` or `off`. Turning Nag me on increments
+  `gen`. Every change is committed **before** any call to Remind Me.
+- Each reminder is named by `ref = <itemId>:<gen>`. A new generation is a new reminder. Re-nagging after a restore
+  or a change of time cancels the old generation and creates the new one.
+- The worker reconciles each item's generations in order: it cancels every old generation that isn't confirmed
+  cancelled, then creates the current one if `want` is `on`.
+- **Cancels outlive items.** A pending cancel is kept in a member-level `pendingCancels` list, which is not
+  part of the item. So purging the item can't drop it. It is removed only once Remind Me confirms.
 
 Remind Me has no API for other apps today, so this plan **extends Remind Me** (decided) with a small one:
 
-- `POST /api/external/reminders`: create a one-time reminder for a member, from an app, with `ref` (MyStash's item
-  id), title, time, link and "Until acknowledged";
-- `DELETE /api/external/reminders/:app/:ref`: cancel it. Cancelling one that is already gone counts as success;
+- `POST /api/external/reminders`: create a one-time reminder for a member, from an app, with `ref`, title, time,
+  link and "Until acknowledged";
+- `DELETE /api/external/reminders/:app/:ref`: cancel it. Cancelling one that is already gone, or was never
+  created, counts as success **and leaves a tombstone**. A later create with a tombstoned `ref` is refused as
+  `gone`. So a create that arrives after its own cancel (a slow network, a retry) can never bring the nag back;
 - the pair `(app, ref)` is unique, so a retried create returns the existing reminder instead of a second one;
 - Remind Me shows these reminders like any other, marked "from MyStash", and the member can edit or delete them
-  there. If the member deletes one, MyStash's later cancel is still a success.
+  there. A delete by the member counts as cancelled for MyStash too.
 
 That API needs its own Remind Me plan PR. Two things are left to it:
 
@@ -591,11 +664,15 @@ made-up items (decided), and that mock-up settles the design before slice 6 and 
 Opening an item shows the **Reader**. Opening it moves the item to `reading` and counts an open.
 
 - **Links with a snapshot:** the sanitized snapshot, set in readable type, with "Open original" at the top.
-- **Links without one** (bot walls, logins, video): a card with the title, description and image, and a big
-  "Open original" button. YouTube plays through its privacy-enhanced embed, only after you tap.
+- **Links without one** (bot walls, logins, video): a card with the title, the description, and the cached lead
+  image or a plain placeholder (never a remote image), and a big "Open original" button. YouTube plays through its
+  privacy-enhanced embed, only after you tap.
 - **PDFs:** shown inline by the browser's own PDF viewer, with "Download" always offered. Inline viewing is
   checked in Safari on iOS (in and outside the Home Base app), and in Chrome and Safari on a Mac, before slice
   acceptance.
+
+"Open original" and "Links in this article" are drawn by the Reader itself, outside the snapshot frame, and only
+for `http`/`https` URLs. They open in a new tab with `rel="noopener noreferrer"`.
 - **Notes:** the text.
 
 A bar along the bottom has: Done · Overboard · Pin · Nag me · Category · Priority. There's no scroll-depth
@@ -609,21 +686,31 @@ progress: a scriptless snapshot frame can't report it (see below), and Done is t
   `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri
   'none'; form-action 'none'; frame-ancestors 'self'`, plus `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
-- Links inside it get `target="_blank" rel="noopener noreferrer"`. The frame's sandbox lets them open only through
-  `allow-popups allow-popups-to-escape-sandbox`, and a new tab is the only way out.
+- The snapshot has nothing clickable (see "Links"), so neither sandbox layer needs any permission at all. Both
+  stay fully closed.
 - The only image allowed is the lead image, cached locally at enrichment time and served from `'self'`, so
-  reading never tells a site when or where you read it. Q8 asks whether you'd rather see all the images, loaded
-  from their sites.
+  reading never tells a site when or where you read it.
 
 **Files:**
 
-- PDFs are served `inline` with their type taken from the bytes, `nosniff`, `no-store`, and a CSP of
-  `default-src 'none'; object-src 'self'; frame-ancestors 'self'`. They don't get the `sandbox` directive,
-  because Chrome won't render a PDF inside a sandbox (the reason Home Drop exempts PDFs as well). MyStash's own
-  hostname is what keeps a hostile PDF from touching other apps' cookies or pages.
-- Images: PNG, JPEG and WebP only, with their type taken from the bytes, served `inline` with the snapshot's
-  CSP. SVG is always served as a download.
-- Everything else is served as `attachment`.
+There are two routes, and both check ownership:
+
+| Route | Serves |
+|---|---|
+| `GET /api/items/:id/view` | PDFs and images only, `inline` |
+| `GET /api/items/:id/download` | Any file, always `Content-Disposition: attachment` |
+
+Both routes send an explicit MIME type taken from the bytes, `nosniff` and `no-store`, on every response,
+including range responses.
+
+- PDFs on `view` get a CSP of `default-src 'none'; object-src 'self'; frame-ancestors 'self'`. They don't get the
+  `sandbox` directive, because Chrome won't render a PDF inside a sandbox (the reason Home Drop exempts PDFs as
+  well).
+- **Inline PDFs require MyStash's own hostname.** That hostname is what keeps a hostile PDF away from other apps'
+  cookies and pages. If an install runs without one, `view` refuses PDFs and the Reader offers only Download.
+- Images on `view`: PNG, JPEG and WebP only, with the snapshot's CSP. SVG and everything else only ever go through
+  `download`.
+- The exact headers are tested on direct loads and embedded views in the browsers listed above.
 
 Every item, snapshot and file route checks that the item belongs to the member asking. A browser test proves that
 another member gets a `404` for each of them, and that a snapshot containing a `<script>`, a remote image and a
@@ -638,15 +725,19 @@ Files, no database, following Home Drop and Home Watch. The access pattern fits:
 hundred to a few thousand items per member, every query is "this member's items", and the whole set fits in
 memory.
 
+Two top-level directories in the checkout, both git-ignored. Home Base storage paths must be single names, so
+these sit at the top level:
+
 ```
-data/
-  live/
-    members/<memberId>/
-      stash.json        everything about the member: items (active and Locker), owed work, categories,
-                        learned rules, Logbook (if Q5 says yes), counts, recent idempotency keys, token hash
-      blobs/<sha256>    snapshots, files, cached images, named by content hash
-      incoming/         uploads in progress
-  backup/               published snapshots of live/ (the only backed-up directory)
+live/
+  members/<memberId>/
+    stash.json        everything about the member: items (active and Locker), owed work, pending reminder
+                      cancels, categories, learned rules, counts, idempotency keys
+                      (30 days), token hash
+    blobs/<sha256>    snapshots, files, cached images, named by content hash
+    incoming/         uploads in progress
+  publish.json        the last published snapshot's id and fingerprint
+history/              published snapshots (storage.paths: ['history'], the only backed-up directory)
 ```
 
 ### One commit per change
@@ -665,12 +756,21 @@ A change goes in this order:
    the request get its `201` or `202`.
 
 Changes to one member are serialized through a per-member chain. There are no other writers. Workers apply
-results through the same chain, and they check the item's `version` first.
+results, sweeps run and snapshots are published through the same chain, and workers check the item's `version`
+first.
 
-**Startup:** load each member's `stash.json` on first use, rebuild the work queue from items' `work`, and remove
-blobs that no item (active or Locker) refers to and files left in `incoming/`. **Purges** remove the reference
-first and delete the blob afterwards, so a crash in between leaves an unreferenced blob, which the next sweep
-removes.
+**If a write fails after the rename** (the directory `fsync` fails), the in-memory state may no longer match the
+disk. That member's store is taken out of service (`503`), and it is reloaded from disk before any other write.
+
+**Startup:**
+
+- load **every** member's `stash.json`, and rebuild the work queue from items' `work` and the
+  `pendingCancels` lists;
+- in each member's chain, remove files left in `incoming/` and blobs that no item, active or Locker, refers to.
+
+Blobs are per member, so a blob is deleted only when the last reference to it in that member's committed state is
+gone. **Purges** remove the reference first and delete the blob afterwards. A crash in between leaves an
+unreferenced blob, which the next sweep removes.
 
 A member with 2,000 items has a file of about 2 MB, so rewriting it on each change costs milliseconds. If that
 ever becomes slow, the fix is a journal plus periodic compaction, as Home Watch does. Phase 1 doesn't need it.
@@ -679,20 +779,38 @@ ever becomes slow, the fix is a journal plus periodic compaction, as Home Watch 
 
 Each member has a quota: 2 GB by default, configurable, and shown on Settings. It counts every blob the member's
 items refer to, whether active or in the Locker: files, snapshots and cached images. An upload **reserves** its
-declared size in the member's chain before streaming. The reservation is released when the commit succeeds or
-the upload fails. A blob shared by two items counts once.
+declared size in the member's chain before streaming, and the stream is cut off if it goes past that size.
+Enrichment counts the actual bytes it writes. A reservation is released when the commit succeeds or the upload
+fails. A blob shared by two items counts once.
 
-### Backups
+### Backups: a published snapshot, as in Home Watch
 
-Home Base backs up a directory with `tar`, and a stash can change while that runs. So, as in Home Watch, the app
-never asks Home Base to back up `live/`. It **publishes** a point-in-time copy into `backup/`:
+Home Base backs up each storage path with `tar` while the app runs, and has no pre-backup hook. If anything changes
+during the read, `tar` fails and Home Base writes no completion marker, so that backup fails cleanly. MyStash
+therefore uses **Home Watch's published-snapshot design** (homeWatch `docs/plan-phase-1.md`, "Backups") as it
+stands:
 
-- hourly, and before every Home Base backup;
-- built in a staging directory and renamed into place, with a `COMPLETE` marker;
-- each member's `stash.json` is copied as it stands at one commit, and blobs are hard-linked (they never change).
-
-On restore, the newest complete snapshot becomes `live/`. Restore is tested on Home Base's real backup and
-restore path, like Home Watch's.
+- **The app never writes `history/` in place.** It writes an intent record, builds `live/.staging-<id>/` outside
+  `history/`, `fsync`s it, renames it to `history/snap-<id>` in one step, records the id and the directory's
+  fingerprint (inode and ctime) in `publish.json`, and then removes snapshots older than the previous one.
+- **Each member is copied inside that member's chain:** its `stash.json` as of one commit, plus hard links to the
+  blobs it refers to. A purge can't run in between, so a snapshot never names a blob it lacks. Before the rename,
+  a manifest lists every member and blob, and `COMPLETE` is written last.
+- **When:** 15 minutes after the first change since the last publish, then hourly. Token replacement and any
+  change to the members' settings publish at once. Publishing rarely keeps collisions with `tar` rare. A backup
+  that does collide fails cleanly, and the next one succeeds.
+- **A restore is detected the way Home Watch does it,** by the fingerprint, not by comparing ages. Home Base's
+  restore re-creates `history/`, so every snapshot directory gets a new ctime. An ordinary restart finds the
+  fingerprint it recorded and keeps `live/` as it is, including captures newer than the last backup. A test
+  proves both.
+- **After a restore,** the newest valid snapshot replaces `live/`. Captures made after it are lost: the one honest
+  limit, which the page states. Two things are deliberately **not** trusted from the old snapshot:
+  - **Stash tokens:** every token is marked "replace before use", so a token replaced after the backup can't come
+    back to life.
+  - **Model sorting** is paused until the operator confirms on Settings, because Home Base restores the env file
+    too.
+- **Before the household uses it:** one backup and one restore on Home Base's real path, during the operator's
+  trial (see "Build slices").
 
 ## API
 
@@ -712,7 +830,8 @@ All routes are under `/stash/`. They are member-scoped through tailnet identity 
 | `GET /api/locker` | Locker contents |
 | `GET /api/items/:id/suggestion` | Category and priority suggestion, for the native sheet |
 | `GET /api/items/:id/snapshot` | Sandboxed reader HTML |
-| `GET /api/items/:id/file` | The file, served as described in "Reading" |
+| `GET /api/items/:id/view` | A PDF or image, inline, as described in "Reading" |
+| `GET /api/items/:id/download` | Any file, as an attachment |
 | `POST /api/items/:id/nag` · `DELETE …/nag` | Create or cancel the Remind Me reminder |
 | `GET /api/review` · `POST /api/review` | The Overboard review: get it, then apply it with ids and versions |
 | `GET/PUT /api/categories` | The member's category list |
@@ -725,7 +844,7 @@ A catalog entry, `my-stash`:
 - `runtime.kind: node`, `listen: unix`, `identity: tailnet`;
 - `network.dedicatedHostname: true`, `preferredMountPath: '/stash/'`, `clientMaxBodySize: '30M'`;
 - `database: { engine: 'none' }`;
-- `storage.paths: ['data/backup']`, with the pre-backup publish hook;
+- `storage.paths: ['history']`. The app publishes snapshots there itself; no Home Base change is needed;
 - `systemPackages: ['poppler-utils']`;
 - env: `DECISIONS_*`, `STASH_ACCEPT_CONFIDENCE`, `HOUSEHOLD_FETCH_DENY`, `PUSH_BASE_URL`, `APP_PUBLIC_URL`,
   `HOUSEHOLD_TIMEZONE`, and the shared secret for the Remind Me link. Settings the operator changes are kept across updates
@@ -734,6 +853,10 @@ A catalog entry, `my-stash`:
 ## Build slices
 
 Each slice is a few-file PR with its own tests, reviewed before merging.
+
+**Deliverable 0, done: the clickable mock-up** of the Heat list, Map, both share sheets, Reader and Overboard
+review, using made-up items and the heat formulas above. Eric reviewed it on 2026-12-02 ("hit all the notes and
+it's clean"). Pages are built to match it.
 
 **Phase 0: evaluation set and spikes** (each written up in `docs/spikes/`):
 
@@ -752,31 +875,41 @@ Each slice is a few-file PR with its own tests, reviewed before merging.
 
 **Phase 1: the stash, usable from week one:**
 
-1. **First deployable slice:** the catalog entry and ingress (own hostname, token route exception), the
-   per-member store with one-commit writes, URL and text intake on both routes, a minimal list page, and the
-   Shortcut with its install page. Tested on a phone through the real ingress. From here on, sharing works.
-2. Background work: `work` on items, the worker loop, restart recovery, the single outbound fetch policy (no
-   parsing yet).
-3. Metadata: Open Graph, JSON-LD and oEmbed, the dedup key's site rules, reshare.
-4. Heat: a pure library with table-driven tests, wired into the items API.
-5. Locker: jettison, restore, purge, startup sweep and quota, all as store transitions, with no UI.
-6. Page 1: the Heat list, item cards, jettison and restore buttons, the Locker view (phone first).
-7. Snapshots: Readability with sanitizing, the cached lead image, and the sandboxed snapshot route and Reader.
-8. Files: upload on both routes, PDF extraction in a child process, file serving and the inline PDF check.
-9. Categories: editor, manual sorting, learned site rules.
-10. Decisions client: wire format and fixtures, the pinned payload, acceptance and suggestion chips, the
-    accuracy report. Off until the operator configures a provider.
-11. Overboard review and the weekly push.
-12. Backups: the published snapshot, then a restore on Home Base's real path.
+1. **First deployable slice, for the operator's trial:**
+   - the server, `/api/health` and suite identity;
+   - the per-member store with one-commit writes and the `work` and `version` fields;
+   - URL and text intake on both routes, with idempotency, the generic receipt and the token route exception;
+   - the basic dedup key (the global tracking parameters only);
+   - a minimal list page;
+   - the URL-and-text Shortcut with its install page.
+   Tested on a phone through the real ingress. From here on, the operator can share.
+2. **Backups:** the published snapshot, restore detection, then one backup and restore on Home Base's real path.
+   Only after this does the rest of the household get access.
+3. Background work: the worker loop, startup recovery of all members, the content fetch policy and the
+   operator-services client (no parsing yet).
+4. Metadata: Open Graph, JSON-LD and oEmbed, the dedup key's site rules, reshare.
+5. Heat: a pure library with table-driven tests, wired into the items API.
+6. Locker: jettison, restore, purge, startup sweep and quota, all as store transitions, with no UI.
+7. Page 1: the Heat list, item cards, jettison and restore buttons, the Locker view, built to the mock-up.
+8. Snapshots: Readability with sanitizing and link extraction, the cached lead image, the sandboxed snapshot
+   route and the Reader.
+9. Files: upload on both routes (the Shortcut gains PDFs), PDF extraction in a child process, `view` and
+   `download`, fetched PDFs attached to their links, and the inline PDF check.
+10. Categories: editor, manual sorting, learned site rules.
+11. Decisions client: wire format and fixtures, the payload builder, suggestion-only by default, acceptance
+    after evaluation, the accuracy report. Off until the operator configures a provider.
+12. Overboard review and the weekly push.
 13. The bookmarklet and the `stash` CLI.
 14. Backlog import script (local only).
+
+The catalog entry is a separate homeBase PR, alongside slice 1.
 
 **Phase 2: native and follow-through:**
 
 1. The share extension in the Home Base app (sovereignShell): capture, with no queue.
 2. The extension's offline queue: App Group, background session and draining.
 3. The Remind Me API (a remindMe plan, then its PRs) and the Home Base link between the two apps.
-4. Nag me in MyStash, then the native sheet's "Nag me" switch.
+4. Nag me in MyStash (intent, generations, pending cancels), then the native sheet's "Nag me" switch.
 5. The Map layout for wide screens.
 6. homeDecide, the local `/v1/decisions` server (its own plan), if S2 says a local model is good enough.
 
@@ -784,8 +917,8 @@ Each slice is a few-file PR with its own tests, reviewed before merging.
 
 - **The iMessage thread stops growing.** Two weeks after the Shortcut works, the self-thread gets no new links.
 - **Stashing a link takes under 2 s** from tapping share to "Stashed", on cellular over the tailnet.
-- **Sorting:** at least 80% of auto-applied categories are right, with most items auto-applied. Measured on the
-  evaluation set first, then from real corrections.
+- **Sorting:** at least 90% of auto-applied categories are right, with at least 60% of items auto-applied.
+  Measured on the evaluation set first, then from items you have touched.
 - **Things leave.** Over a month, Done plus Overboard roughly keeps up with new items, so the stash doesn't only
   grow.
 - **Nothing private leaks:**
@@ -804,21 +937,27 @@ Each slice is a few-file PR with its own tests, reviewed before merging.
 4. **Nag me:** extend Remind Me with an API.
 9. **The Map:** a quick clickable mock-up first.
 
-## Open questions
+## Defaults taken when the plan was approved
 
-2. **Share sheet.** Shortcut first, then a share extension **inside the Home Base app** (recommended), or a
-   separate MyStash app with its own icon?
-3b. **Local model host.** Which machine would run the local model for S2: the one Home Source's MagicIndex uses?
-10. **Own hostname.** Should MyStash get its own hostname, like Pulse and Helm (recommended, because a stash holds
-    private PDFs)?
-5. **After jettison.** Delete everything after the 30-day Locker, or keep a Logbook (title, link, date) of the
-   items marked Done?
-6. **Auto-decay.** Weekly suggestions only (recommended), or should adrift items go overboard automatically after
-   a further grace period unless you keep them?
-7. **Privacy within the family.** Private from everyone, including parents for kids' stashes (recommended), or
-   can parents see kids' stashes?
-8. **Images in the reader.** Lead image only, cached locally (recommended), or all images loaded from their
-   sites?
+On 2026-12-02 Eric approved the plan after seeing the mock-up ("let's ship it"). The questions still open then
+are settled by the plan's recommendations. Any of them can be revisited, and none blocks phase 1:
+
+2. **Share sheet:** Shortcut first, then a share extension inside the Home Base app.
+5. **After jettison:** no Logbook in phase 1. Items are deleted after the 30-day Locker. A Logbook can be added
+   later without migration trouble, but only for items jettisoned from then on.
+6. **Auto-decay:** weekly suggestions only.
+7. **Privacy within the family:** private from everyone, including parents.
+8. **Images in the reader:** the lead image only, cached locally.
+10. **Own hostname:** yes, `dedicatedHostname: true`.
+
+## Still to learn (not blocking)
+
+- **Local model host** for spike S2: the machine Home Source's MagicIndex uses, or another.
+- **Someday's curve, which the mock-up shows:**
+  - a just-stashed someday item starts in Cooling (heat 0.2), not Warm;
+  - an untouched someday item turns Hot 30–60 days after it was stashed.
+  The first may read as "already stale". The second is the intended "you said someday, it's been a month"
+  nudge. Both are constants, tuned on the backlog import before slice 7 ships.
 
 ## Later (not in this plan)
 
@@ -854,3 +993,27 @@ Each slice is a few-file PR with its own tests, reviewed before merging.
     - suggestions never driving heat, Keep not changing priority, reminder times always in the future;
     - smaller slices.
   - **Low:** `kind` versus `format`.
+- **Codex round 2** (2026-12-02): 5 high and 8 medium findings, all folded in.
+  - **High:**
+    - Home Base storage paths must be single names, and Home Base has no pre-backup hook: so a top-level
+      `history/`, with Home Watch's published snapshots and restore detection, and backups proven before the
+      household gets access;
+    - publishing inside each member's chain, so a snapshot never names a missing blob; a restore never trusts old
+      tokens or the model opt-in;
+    - one `Idempotency-Key` per capture for every client, checked inside the commit, kept 30 days;
+    - one payload builder with per-field and total caps; the URL rule applies inside any text; the opt-in is
+      checked when each request is sent;
+    - Nag me as intent plus generations, a worker that reconciles them, pending cancels that outlive purges, and
+      Remind Me tombstones.
+  - **Medium:**
+    - all members loaded at startup; a store taken out of service after a failed `fsync`; quota by actual bytes;
+    - the token shown once; the generated-ingress test includes a tagged device;
+    - epochs seeded from the curve alone; clearing a priority restarts the clock; `adriftSince` defined; one
+      review eligibility check; reminder time edge cases;
+    - answers validated against the request; three- and four-question fixtures; a local server scores or
+      refuses;
+    - suggestion-only until evaluated; silence never counts as a label;
+    - a separate client for operator services; no remote images in the Reader card;
+    - links moved out of the snapshot into the Reader's chrome; `view` and `download` routes; inline PDFs need
+      the own hostname;
+    - the mock-up as deliverable 0; a URL-and-text Shortcut first; PDFs in slice 9; fetched PDFs stay links.
