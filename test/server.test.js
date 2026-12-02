@@ -152,7 +152,10 @@ test('the token route refuses what it should, with a reason', async (t) => {
 test('a replaced token stops working at once, and after a restart', async (t) => {
   await withApp(t, {}, async ({ call, restart }) => {
     const first = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
-    const second = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json.token;
+    const refused = await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}');
+    assert.equal(refused.status, 409, 'a working token is never replaced by accident');
+    assert.equal(refused.json.code, 'token_exists');
+    const second = (await call('POST', '/api/token', { 'content-type': 'application/json' }, json({ replace: true }))).json.token;
     const body = json({ url: 'https://example.com/a' });
     assert.equal((await call(...intake(first, 'share-0001', body))).status, 401);
     assert.equal((await call(...intake(second, 'share-0002', body))).status, 202);
@@ -277,7 +280,14 @@ test('/api/token takes JSON only, and a local-mode write from another site is re
 });
 
 test('local mode under Home Base keeps the stash closed until household sign-in is on', async (t) => {
-  await withApp(t, { env: { SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock' } }, async ({ call }) => {
+  await withApp(t, { env: { SOVEREIGN_LISTEN: 'unix:/run/sovereign-apps/my-stash/app.sock' } }, async ({ call, store }) => {
+    // A token from before (say, tailnet mode was switched back off) is closed out too.
+    const { issueToken } = require('../lib/tokens');
+    let oldToken;
+    await store.change('m_sam', (draft) => { oldToken = issueToken(draft); });
+    const shared = await call(...intake(oldToken, 'share-off01', json({ text: 'x' })));
+    assert.equal(shared.status, 403);
+    assert.equal(shared.json.code, 'needs_household_sign_in');
     assert.equal((await call('GET', '/api/health')).status, 200);
     for (const [method, p] of [['GET', '/api/items'], ['POST', '/api/token'], ['GET', '/']]) {
       const res = await call(method, p, { 'content-type': 'application/json' }, method === 'POST' ? '{}' : null);
@@ -327,4 +337,41 @@ test('one unreadable stash keeps only that member out; a bad timezone refuses to
   const { householdTimeZone } = require('../server');
   assert.equal(householdTimeZone('America/Chicago'), 'America/Chicago');
   assert.throws(() => householdTimeZone('Not/AZone'), /HOUSEHOLD_TIMEZONE/);
+});
+
+test('the page is served with a strict policy; its files are open, the page itself is gated', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const page = await call('GET', '/');
+    assert.equal(page.status, 200);
+    assert.match(page.headers['content-type'], /^text\/html/);
+    assert.match(page.headers['content-security-policy'], /default-src 'none'; script-src 'self'/);
+    assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+    assert.equal(page.headers['x-content-type-options'], 'nosniff');
+    assert.match(page.text, /<script src="app.js"><\/script>/);
+    assert.doesNotMatch(page.text, /<script\b(?![^>]*\bsrc=)/, 'no inline script (the policy would block it)');
+    assert.doesNotMatch(page.text, /\s(style|on\w+)=/, 'no inline style or handlers');
+    assert.doesNotMatch(page.headers['content-security-policy'], /data:/);
+    for (const [p, type] of [['/app.js', /javascript/], ['/stash.css', /text\/css/]]) {
+      const res = await call('GET', p);
+      assert.equal(res.status, 200, p);
+      assert.match(res.headers['content-type'], type);
+    }
+    assert.equal((await call('GET', '/server.js')).status, 404, 'nothing outside public/ is served');
+    assert.equal((await call('GET', '/../package.json')).status, 404);
+  });
+  const reader = snapshotOf([SAM]);
+  await withApp(t, { env: TAILNET, reader }, async ({ call }) => {
+    const nav = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    assert.equal((await call('GET', '/', nav)).status, 403, 'no identity: the ask page');
+    assert.equal((await call('GET', '/', { ...as(SAM), ...nav })).status, 200);
+    assert.equal((await call('GET', '/stash.css', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'style' })).status, 200);
+  });
+});
+
+test('a Shortcut-style key (two 9-digit numbers and a hyphen) is accepted', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const { token } = (await call('POST', '/api/token', { 'content-type': 'application/json' }, '{}')).json;
+    const form = new URLSearchParams({ text: 'https://example.com/from-shortcut', priority: '' }).toString();
+    assert.equal((await call(...intake(token, '100000000-999999999', form, 'application/x-www-form-urlencoded'))).status, 202);
+  });
 });

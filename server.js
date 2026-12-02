@@ -13,6 +13,17 @@ const { createStore, unchanged } = require('./lib/store');
 const { LOCAL_MEMBER, createSuiteIdentity } = require('./lib/suite-identity');
 const { hashToken, issueToken, tokenMatches, wellFormed } = require('./lib/tokens');
 
+const PUBLIC_DIR = path.join(__dirname, 'public');
+// The page's files, by request path. Nothing else is served from disk.
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/stash.css': ['stash.css', 'text/css; charset=utf-8'],
+};
+// The page runs only its own script and style, talks only to MyStash, and is never framed.
+const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 const MAX_BODY = 64 * 1024;           // slice 1: links and text only; files (and a bigger cap) arrive with slice 9
 const RATE = { windowMs: 60 * 1000, max: 30 };
 
@@ -97,6 +108,21 @@ function errorResponse(res, error) {
   return sendJson(res, 500, { error: 'Something went wrong.', code: 'internal' });
 }
 
+function sendStatic(req, res, file, type) {
+  let body;
+  try { body = fs.readFileSync(path.join(PUBLIC_DIR, file)); } catch { return sendJson(res, 404, { error: 'Not found.', code: 'not_found' }); }
+  res.writeHead(200, {
+    'content-type': type,
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'content-security-policy': PAGE_CSP,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
+  return undefined;
+}
+
 // The fields of an item the page needs (nothing internal: no work queue, no epochs).
 function publicItem(item) {
   return {
@@ -145,6 +171,11 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
   // The token route (docs/plan.md, "Intake auth"): answered before the household gate, by token alone. Add-only,
   // and every success is the same receipt: no item id, nothing about whether the URL was already there.
   async function intake(req, res) {
+    // Local mode under Home Base keeps the stash closed (lib/suite-identity.js), and that includes old tokens.
+    if (suite.underHomeBase) {
+      req.resume();
+      throw new HttpError(403, 'needs_household_sign_in', 'MyStash needs household sign-in. Whoever runs Home Base can turn it on.');
+    }
     if ('origin' in req.headers || req.headers['sec-fetch-mode'] === 'navigate') {
       throw new HttpError(403, 'not_for_browsers', "This address is for the Shortcut and the stash command, not browsers.");
     }
@@ -197,8 +228,15 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       req.resume();
       throw new HttpError(415, 'bad_type', 'Send JSON.');
     }
-    req.resume();
+    // Replacing a working token stops the member's Shortcut, so it is done only when asked for in so many words.
+    let body = {};
+    try { body = JSON.parse((await readBody(req, 1024)).toString('utf8') || '{}') || {}; } catch {
+      throw new HttpError(400, 'bad_json', 'That is not valid JSON.');
+    }
     const { token, oldHash, newHash } = await store.change(memberId, (draft) => {
+      if (draft.token && body.replace !== true) {
+        throw new HttpError(409, 'token_exists', 'You already have a stash token. Replacing it stops your current Shortcut.');
+      }
       const old = draft.token ? draft.token.hash : null;
       const issued = issueToken(draft, { now: now() });
       return { token: issued, oldHash: old, newHash: draft.token.hash };
@@ -225,7 +263,9 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     if (req.method === 'POST' && pathname === '/api/intake') return intake(req, res);
     const who = suite.gate(req, res, pathname);
     if (!who) return undefined;
-    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/health') return sendJson(res, 200, { ok: true });
+    const reading = req.method === 'GET' || req.method === 'HEAD';
+    if (reading && pathname === '/api/health') return sendJson(res, 200, { ok: true });
+    if (reading && STATIC[pathname]) return sendStatic(req, res, ...STATIC[pathname]);
     if (!who.memberId) return sendJson(res, 404, { error: 'Not found.', code: 'not_found' });
     if (req.method === 'GET' && pathname === '/api/items') return listItems(res, who.memberId);
     if (req.method === 'POST' && pathname === '/api/items') return addItem(req, res, who.memberId);
