@@ -7,10 +7,7 @@ const { canonicalUrl, urlsInText } = require('../lib/canonical');
 
 test('tracking parameters are dropped from the key, and the shared URL is kept as it was', () => {
   const shared = 'https://Example.com:443/story?id=7&utm_source=x&utm_Medium=y&fbclid=abc&gclid=1&mc_cid=2&mc_eid=3#part-2';
-  assert.deepEqual(canonicalUrl(shared), {
-    url: 'https://example.com/story?id=7&utm_source=x&utm_Medium=y&fbclid=abc&gclid=1&mc_cid=2&mc_eid=3#part-2',
-    key: 'https://example.com/story?id=7#part-2',
-  });
+  assert.deepEqual(canonicalUrl(`  ${shared}\n`), { url: shared, key: 'https://example.com/story?id=7#part-2' });
 });
 
 test('two shares of one page agree on the key; different pages do not', () => {
@@ -42,4 +39,22 @@ test('URLs are found in shared text, without the punctuation that ends a sentenc
   ]);
   assert.deepEqual(urlsInText('no links here'), []);
   assert.deepEqual(urlsInText('ftp://x.example and javascript:void(0)'), []);
+});
+
+test('every other query component keeps its exact spelling', () => {
+  const key = (u) => canonicalUrl(u).key;
+  assert.notEqual(key('https://example.com/?flag'), key('https://example.com/?flag='));
+  assert.notEqual(key('https://example.com/?q=%FF'), key('https://example.com/?q=%FE'));
+  assert.equal(key('https://example.com/?a=1+2&b=%20x&utm_source=z'), 'https://example.com/?a=1+2&b=%20x');
+  // Tracking names are recognized however they are spelled, and an undecodable name is kept.
+  assert.equal(key('https://example.com/?utm%5Fsource=z&%E0=1'), 'https://example.com/?%E0=1');
+  assert.equal(key('https://example.com/?&&a=1&&'), 'https://example.com/?a=1');
+});
+
+test('brackets and standalone URLs are kept whole', () => {
+  assert.deepEqual(urlsInText('see https://[2001:db8::1]/x and https://[2001:db8::2]').map((u) => u.match),
+    ['https://[2001:db8::1]/x', 'https://[2001:db8::2]']);
+  assert.deepEqual(urlsInText('  https://example.com/wow!  ').map((u) => u.match), ['https://example.com/wow!']);
+  assert.deepEqual(urlsInText('wow: https://example.com/wow!').map((u) => u.match), ['https://example.com/wow']);
+  assert.deepEqual(urlsInText('[https://example.com/a]').map((u) => u.match), ['https://example.com/a']);
 });

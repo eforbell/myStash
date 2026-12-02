@@ -188,3 +188,100 @@ test('withMember runs between commits and sees committed state only', async (t) 
   assert.equal(await b, 1);
   assert.deepEqual(order, ['change', 'read 1']);
 });
+
+test('a short write is finished, never left as a truncated stash', async (t) => {
+  const root = tempRoot(t);
+  // At most 7 bytes per call: the commit must keep writing until every byte is out.
+  const fsImpl = { ...fs, writeSync: (fd, buf, off = 0, len = buf.length - off) => fs.writeSync(fd, buf, off, Math.min(len, 7)) };
+  const store = createStore({ root, fsImpl });
+  await store.change('sam', (s) => { s.items.push({ id: 'a', title: 'A title long enough to need many writes' }); });
+  assert.equal(createStore({ root }).read('sam').items[0].title, 'A title long enough to need many writes');
+
+  const stalled = createStore({ root: tempRoot(t), fsImpl: { ...fs, writeSync: () => 0 } });
+  await assert.rejects(stalled.change('sam', (s) => { s.counts.n = 1; }), { code: 'write_failed' });
+});
+
+test("a new member's directories are made durable before the first commit counts", async (t) => {
+  const root = tempRoot(t);
+  const synced = [];
+  const paths = new Map();
+  const fsImpl = {
+    ...fs,
+    openSync: (p, ...rest) => { const fd = fs.openSync(p, ...rest); paths.set(fd, p); return fd; },
+    fsyncSync: (fd) => { if (fs.fstatSync(fd).isDirectory()) synced.push(path.relative(root, paths.get(fd)) || '.'); return fs.fsyncSync(fd); },
+  };
+  await createStore({ root, fsImpl }).change('sam', (s) => { s.counts.n = 1; });
+  // The parent of every directory it created (live, members, sam), then sam itself after the rename.
+  assert.deepEqual(synced, ['.', 'live', path.join('live', 'members'), path.join('live', 'members', 'sam')]);
+});
+
+test('while the directory still cannot sync, the member stays out of service, retries included', async (t) => {
+  const root = tempRoot(t);
+  let failDirSync = false;
+  const fsImpl = { ...fs, fsyncSync: (fd) => { if (failDirSync && fs.fstatSync(fd).isDirectory()) throw new Error('EIO'); return fs.fsyncSync(fd); } };
+  const store = createStore({ root, fsImpl });
+  await store.change('sam', (s) => { s.counts.n = 1; });
+  failDirSync = true;
+  await assert.rejects(store.change('sam', (s) => { s.idempotency.k = { at: Date.now() }; }), { code: 'uncertain' });
+  // A retry of the same capture would find its key on disk and answer "already saved": refused while unsynced.
+  await assert.rejects(store.change('sam', (s) => (s.idempotency.k ? unchanged('receipt') : 'new')), { code: 'unavailable' });
+  assert.throws(() => store.read('sam'), { code: 'unavailable' });
+  failDirSync = false;
+  assert.equal(await store.change('sam', (s) => (s.idempotency.k ? unchanged('receipt') : 'new')), 'receipt');
+});
+
+test('nothing a change returns or keeps can edit the committed state', async (t) => {
+  const root = tempRoot(t);
+  const store = createStore({ root });
+  let kept;
+  const returned = await store.change('sam', (s) => { s.items.push({ id: 'a', title: 'Saved' }); kept = s; return s.items[0]; });
+  returned.title = 'Edited by the caller';
+  kept.items[0].title = 'Edited through the draft';
+  const kept2 = await store.change('sam', (s) => unchanged(s.items[0]));
+  kept2.title = 'Edited through unchanged';
+  assert.equal(store.read('sam').items[0].title, 'Saved');
+  assert.equal(createStore({ root }).read('sam').items[0].title, 'Saved');
+});
+
+test('expired keys are gone before the change looks at them', async (t) => {
+  let clock = Date.parse('2026-12-02T12:00:00Z');
+  const store = createStore({ root: tempRoot(t), now: () => clock });
+  await store.change('sam', (s) => { s.idempotency.k = { at: clock }; });
+  clock += KEY_LIFETIME_MS;
+  assert.equal(await store.change('sam', (s) => (s.idempotency.k ? unchanged('duplicate') : 'added')), 'added');
+});
+
+test('malformed records are refused on load and never committed', async (t) => {
+  const root = tempRoot(t);
+  fs.mkdirSync(path.dirname(stateFile(root, 'sam')), { recursive: true });
+  fs.writeFileSync(stateFile(root, 'sam'), JSON.stringify({ format: 1, memberId: 'sam', version: 3, items: null, idempotency: {}, pendingCancels: [], token: null, settings: {}, counts: {} }));
+  assert.throws(() => createStore({ root }).read('sam'), { code: 'corrupt' });
+
+  const store = createStore({ root: tempRoot(t) });
+  await assert.rejects(store.change('riley', (s) => { s.items = 'oops'; }), { code: 'corrupt' });
+  await assert.rejects(store.change('riley', (s) => { s.idempotency = []; }), { code: 'corrupt' });
+  assert.deepEqual(store.read('riley').items, []);
+});
+
+test('loadAll skips stray files and empty directories', async (t) => {
+  const root = tempRoot(t);
+  await createStore({ root }).change('sam', (s) => { s.counts.n = 1; });
+  fs.writeFileSync(path.join(root, 'live', 'members', 'stray'), 'x');
+  fs.mkdirSync(path.join(root, 'live', 'members', 'empty'));
+  assert.deepEqual(createStore({ root }).loadAll(), ['sam']);
+});
+
+test('memberDir refuses ids that are not plain names', (t) => {
+  const store = createStore({ root: tempRoot(t) });
+  assert.throws(() => store.memberDir('../elsewhere'), { code: 'bad_member' });
+  assert.match(store.memberDir('sam'), /live[\\/]members[\\/]sam$/);
+});
+
+test('a failed cleanup never hides the write error', async (t) => {
+  const fsImpl = { ...fs, renameSync: () => { throw new Error('disk full'); }, rmSync: () => { throw new Error('rm failed'); } };
+  const store = createStore({ root: tempRoot(t), fsImpl });
+  const error = await store.change('sam', (s) => { s.counts.n = 1; }).catch((e) => e);
+  assert.equal(error.code, 'write_failed');
+  assert.match(error.cause.message, /disk full/);
+  assert.match(error.cleanupError.message, /rm failed/);
+});
