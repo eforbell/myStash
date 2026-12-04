@@ -74,6 +74,10 @@
     { id: 'adrift', name: 'Adrift', open: false },
   ];
   const bandOpen = Object.fromEntries(BANDS.map((b) => [b.id, b.open]));
+  bandOpen.new = true;
+  const BAND_NAME = Object.fromEntries(BANDS.map((b) => [b.id, b.name]));
+  // The four answers to "when?", in the words the Shortcut's menu uses. No rush is no priority, chosen on purpose.
+  const WHEN = [['today', 'Today'], ['week', 'This week'], ['someday', 'Someday'], ['', 'No rush']];
   let current = { items: [], locker: [] };
   let flashId = null;
 
@@ -82,7 +86,7 @@
 
   // One row: heat stripe, title, a line of description, then site · reason and chips. Swipe left for Done or
   // Overboard, right to pin; ⋯ opens every action. Tapping opens the link (or the sheet, for a note).
-  function row(item) {
+  function row(item, next = null) {
     const wrap = document.createElement('li');
     wrap.className = 'rowwrap';
     const pinback = document.createElement('div');
@@ -120,7 +124,8 @@
     const where = isLink(item) ? site(item.url) : 'Note';
     const reason = document.createElement('span');
     reason.className = 'reason';
-    reason.textContent = `${where} · ${why(item)}`;
+    // Until you say when, the heat's "no rush" would put words in your mouth: say when it came instead.
+    reason.textContent = `${where} · ${item.whenChosen ? why(item) : `stashed ${ago(item.capturedAt)}`}`;
     meta.append(reason);
     if (item.pinned) meta.append(chip('pinned', 'pin'));
     if (item.reshares) meta.append(chip(`shared ${item.reshares + 1}×`));
@@ -132,6 +137,22 @@
     more.setAttribute('aria-label', `More for ${heading(item)}`);
     more.dataset.id = item.id;
     rowEl.append(stripe, main, more);
+    // Not sorted yet: one tap says when, and the item moves to its heat band.
+    if (!item.whenChosen) {
+      rowEl.classList.add('unsorted');
+      const bar = document.createElement('div');
+      bar.className = 'when';
+      bar.setAttribute('role', 'group');
+      bar.setAttribute('aria-label', `When for ${heading(item)}`);
+      for (const [value, label] of WHEN) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', () => chooseWhen(item, value, next));
+        bar.append(b);
+      }
+      rowEl.append(bar);
+    }
     wrap.append(pinback, tray, rowEl);
 
     more.addEventListener('click', () => openItem(item));
@@ -197,8 +218,13 @@
     if (shown) bandOpen[shown.band] = true;
     const host = $('bands');
     host.replaceChildren();
-    for (const band of BANDS) {
-      const inBand = items.filter((i) => i.band === band.id);
+    // Items you haven't said "when" for come first, newest first, until you sort them.
+    const toSort = items.filter((i) => !i.whenChosen).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
+    const groups = [];
+    if (toSort.length) groups.push({ id: 'new', name: 'To sort', list: toSort });
+    for (const band of BANDS) groups.push({ id: band.id, name: band.name, list: items.filter((i) => i.whenChosen && i.band === band.id) });
+    for (const band of groups) {
+      const inBand = band.list;
       if (!inBand.length) continue;
       const details = document.createElement('details');
       details.className = `band b-${band.id}`;
@@ -219,8 +245,13 @@
       summary.append(dot, name, count, chev);
       const list = document.createElement('ul');
       list.setAttribute('role', 'list');
-      list.append(...inBand.map(row));
-      details.append(summary, list);
+      list.append(...inBand.map((item, i) => row(item, band.id === 'new' ? (inBand[i + 1] || inBand[i - 1] || null) : null)));
+      if (band.id === 'new') {
+        const note = document.createElement('p');
+        note.className = 'band-note';
+        note.textContent = 'Say when for each one. It then moves to its heat band.';
+        details.append(summary, note, list);
+      } else details.append(summary, list);
       host.append(details);
     }
     $('empty').hidden = items.length > 0;
@@ -279,6 +310,19 @@
   async function pinToggle(item) {
     await act(item, 'pin', { pinned: !item.pinned }, item.pinned ? 'Unpinned.' : 'Pinned: it stays warm.');
   }
+  // Sorting from To sort: keyboard focus goes on to the next item still to sort, and the toast says where it went.
+  async function chooseWhen(item, value, next) {
+    const keyboard = document.activeElement && document.activeElement !== document.body;
+    try {
+      const { item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/priority`, { priority: value || null });
+      const said = (WHEN.find(([v]) => v === value) || [])[1];
+      toast(`${said}: now in ${BAND_NAME[changed.band] || 'your stash'}.`);
+      if (keyboard && next) focusAfter = { id: next.id, index: -1 };
+      await load();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
 
   // The item sheet: every action, plus priority.
   let sheetItem = null;
@@ -292,7 +336,7 @@
     if (isLink(item)) $('itemOpen').href = item.url;
     $('itemPin').textContent = item.pinned ? 'Unpin' : 'Pin';
     $('itemPin').setAttribute('aria-pressed', String(Boolean(item.pinned)));
-    for (const radio of document.querySelectorAll('input[name="itemPrio"]')) radio.checked = radio.value === (item.priority || '');
+    for (const radio of document.querySelectorAll('input[name="itemPrio"]')) radio.checked = item.whenChosen && radio.value === (item.priority || '');
     $('itemError').hidden = true;
     focusAfter = { id: item.id, index: current.items.findIndex((i) => i.id === item.id) };
     sheet.showModal();
@@ -306,10 +350,10 @@
   // A priority is saved on a click or Enter, never on arrow keys alone (moving through the choices saves nothing).
   async function choosePriority(radio) {
     const previous = sheetItem.priority || '';
-    if (radio.value === previous) { $('itemSheet').close(); return; }
+    if (sheetItem.whenChosen && radio.value === previous) { $('itemSheet').close(); return; }
     const changed = await act(sheetItem, 'priority', { priority: radio.value || null }, 'Priority set.');
     if (changed) $('itemSheet').close();
-    else for (const r of document.querySelectorAll('input[name="itemPrio"]')) r.checked = r.value === previous;
+    else for (const r of document.querySelectorAll('input[name="itemPrio"]')) r.checked = sheetItem.whenChosen && r.value === previous;
   }
   // Arrow keys move the checked radio (and fire change): that is browsing, not choosing. A tap, a click, Space or
   // Enter chooses.

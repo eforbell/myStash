@@ -142,6 +142,8 @@ function publicItem(item, at) {
     description: item.description || null, site: item.site || null,
     category: item.category, priority: item.priority, capturedAt: item.capturedAt, reshares: item.reshares,
     pinned: Boolean(item.pinned),
+    // Whether you have said when (today, this week, someday or no rush). Items you haven't wait in "To sort".
+    whenChosen: item.prioritySource === 'you' || item.prioritySource === 'accepted',
   };
   if (item.state === 'locker') return { ...fields, how: item.how, jettisonedAt: item.jettisonedAt };
   return { ...fields, ...heatOf(item, at) };
