@@ -494,7 +494,7 @@ So a today item that has been ignored for a week is ice cold. A someday item coo
 | Event | New `heatEpoch` | New `epochHeat` |
 |---|---|---|
 | Capture | now | `b` |
-| Backlog import | the message's original date | `b` (someday), so old items arrive already cool |
+| Backlog import | the message's original date | `b` (someday). Their age cools them: items older than about 95 days arrive already Cooling |
 | Reshare of an active item | now | `max(curve heat, b)` |
 | Any change of the effective priority: set, accept, or clear (which falls back to someday) | now | `max(curve heat, new b)` |
 | Restore from the Locker, including by resharing a Locker item | now | `b` |
