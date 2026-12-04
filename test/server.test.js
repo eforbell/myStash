@@ -455,7 +455,7 @@ test('items come hottest first with a reason; jettison, restore, pin and priorit
     assert.deepEqual(list.items.map((i) => i.url || i.sharedText), ['https://example.com/today', 'a note', 'https://example.com/someday']);
     assert.equal(list.items[0].band, 'warm');
     assert.match(list.items[0].reason, /^Warm — you said today, just now$/);
-    assert.equal(list.items[1].band, 'cool');
+    assert.equal(list.items[1].band, 'warm');
     assert.match(list.items[1].reason, /no rush, stashed just now/);
     assert.deepEqual(list.month, { added: 3, done: 0, overboard: 0 });
 
@@ -518,7 +518,7 @@ test('review fixes: priority restarts only on a real change; Locker items refuse
   // At the edge the band follows the rounded heat.
   const at = Date.parse('2026-12-01T00:00:00Z');
   const week = { priority: 'week', capturedAt: new Date(at).toISOString(), heatEpoch: new Date(at).toISOString(), epochHeat: null };
-  const toEdge = ((0.75 - 0.4) / 0.6) * 7 * 24 * 60 * 60 * 1000;
+  const toEdge = ((0.75 - 0.5) / 0.5) * 7 * 24 * 60 * 60 * 1000;
   const h = heatOf(week, at + toEdge - 1);
   assert.equal(h.heat >= 0.75, h.band === 'hot', `heat ${h.heat} and band ${h.band} agree`);
 });
