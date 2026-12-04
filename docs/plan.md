@@ -1045,7 +1045,7 @@ are settled by the plan's recommendations. Any of them can be revisited, and non
 - **Local model host** for spike S2: the machine Home Source's MagicIndex uses, or another.
 - **Someday's curve.** Settled for now on 2026-12-04, after real use showed every No-rush item in Cooling: week
   starts at 0.50 and someday at 0.45, so a fresh choice reads as Warm. As a result, an untouched someday item
-  turns Hot about 16 days after it was stashed (it was 21), stays Hot until day 60, then cools: Cooling from
+  turns Hot about 16 days after it was stashed (it was 21), stays Hot until about day 72 (its heat starts falling from 1 at day 60), then cools: Cooling from
   about day 95, Adrift from about day 130. Week turns Hot after 3.5 days (it was 4.1). Still constants, to tune
   against real use.
 
