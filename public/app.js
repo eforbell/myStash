@@ -78,6 +78,8 @@
   const BAND_NAME = Object.fromEntries(BANDS.map((b) => [b.id, b.name]));
   // The four answers to "when?", in the words the Shortcut's menu uses. No rush is no priority, chosen on purpose.
   const WHEN = [['today', 'Today'], ['week', 'This week'], ['someday', 'Someday'], ['', 'No rush']];
+  // Items whose "when" is being saved. Kept across renders, so a refresh can't let a second choice race the first.
+  const pendingWhen = new Set();
   let current = { items: [], locker: [] };
   let flashId = null;
 
@@ -144,11 +146,12 @@
       bar.className = 'when';
       bar.setAttribute('role', 'group');
       bar.setAttribute('aria-label', `When for ${heading(item)}`);
+      if (pendingWhen.has(item.id)) bar.setAttribute('aria-busy', 'true');
       for (const [value, label] of WHEN) {
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = label;
-        b.addEventListener('click', () => { if (!bar.inert) chooseWhen(item, value, next, bar); });
+        b.addEventListener('click', () => { if (!pendingWhen.has(item.id)) chooseWhen(item, value, next); });
         bar.append(b);
       }
       rowEl.append(bar);
@@ -188,6 +191,10 @@
       setTimeout(() => { dragging = false; }, 0);
     };
     rowEl.addEventListener('pointerup', end);
+    // Tabbing into the when buttons of a swiped-open row closes it, so focus never sits on a clipped button.
+    rowEl.addEventListener('focusin', (e) => {
+      if (open && e.target.closest('.when')) { open = false; set(0); rowEl.parentElement.classList.remove('swiped'); }
+    });
     rowEl.addEventListener('pointercancel', () => { down = false; dragging = false; open = false; rowEl.classList.remove('dragging'); set(0); });
     // A drag must not also follow the link (or open a note's sheet); a tap on an open row only closes it.
     main.addEventListener('click', (e) => {
@@ -312,22 +319,34 @@
   }
   // Sorting from To sort: keyboard focus goes on to the next item still to sort, and the toast says where it went.
   // The item's band opens and the row flashes, so you see where it went.
-  async function chooseWhen(item, value, next, bar) {
+  // The saved item is shown at once from the POST's answer (so a failed refresh can't leave it stuck), then the
+  // list is refreshed; load() drops any answer a newer refresh has overtaken.
+  async function chooseWhen(item, value, next) {
     const keyboard = document.activeElement && document.activeElement !== document.body;
     const indexOf = (id) => current.items.findIndex((i) => i.id === id);
-    bar.inert = true; // one choice per tap: a double tap doesn't send twice
+    pendingWhen.add(item.id); // one choice per item at a time: a double tap, or a tap after a refresh, waits
+    let changed;
     try {
-      const { item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/priority`, { priority: value || null });
-      const said = (WHEN.find(([v]) => v === value) || [])[1];
-      toast(`${said}: now in ${BAND_NAME[changed.band] || 'your stash'}.`);
-      bandOpen[changed.band] = true;
-      flashId = changed.id;
-      if (keyboard) focusAfter = next ? { id: next.id, index: indexOf(next.id) } : { id: item.id, index: indexOf(item.id) };
-      await load();
+      ({ item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/priority`, { priority: value || null }));
     } catch (error) {
-      bar.inert = false;
+      pendingWhen.delete(item.id);
       toast(error.message);
+      if (document.activeElement === document.body) {
+        const back = document.querySelector(`.more[data-id="${CSS.escape(item.id)}"]`);
+        if (back) back.focus();
+      }
+      return;
     }
+    pendingWhen.delete(item.id);
+    const said = (WHEN.find(([v]) => v === value) || [])[1];
+    toast(`${said}: now in ${BAND_NAME[changed.band] || 'your stash'}.`);
+    bandOpen[changed.band] = true;
+    if (keyboard) focusAfter = next ? { id: next.id, index: indexOf(next.id) } : { id: item.id, index: indexOf(item.id) };
+    current = { ...current, items: current.items.map((i) => (i.id === changed.id ? changed : i)) };
+    flashId = changed.id;
+    render();
+    flashId = changed.id;
+    await load();
   }
 
   // The item sheet: every action, plus priority.
@@ -377,9 +396,12 @@
   let hasToken = null;
   let setupDecided = false;
 
+  let loadSeq = 0;
   async function load() {
+    const seq = ++loadSeq;
     try {
       const data = await api('GET', 'api/items');
+      if (seq !== loadSeq) return; // a newer refresh started since: this answer may be older than a save
       current = data;
       render();
       hasToken = Boolean(data.token);
@@ -391,7 +413,7 @@
       $('tokenButton').textContent = hasToken ? 'Make a new token' : 'Set up the Shortcut';
       $('tokenButton').disabled = false;
     } catch (error) {
-      banner(error.message);
+      if (seq === loadSeq) banner(error.message);
     }
   }
 
