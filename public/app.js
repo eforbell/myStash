@@ -148,7 +148,7 @@
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = label;
-        b.addEventListener('click', () => chooseWhen(item, value, next));
+        b.addEventListener('click', () => { if (!bar.inert) chooseWhen(item, value, next, bar); });
         bar.append(b);
       }
       rowEl.append(bar);
@@ -215,7 +215,7 @@
     const { items, locker, month } = current;
     // A new or restored item's band opens, so it isn't hidden in a collapsed one.
     const shown = flashId && items.find((i) => i.id === flashId);
-    if (shown) bandOpen[shown.band] = true;
+    if (shown) bandOpen[shown.whenChosen ? shown.band : 'new'] = true;
     const host = $('bands');
     host.replaceChildren();
     // Items you haven't said "when" for come first, newest first, until you sort them.
@@ -311,15 +311,21 @@
     await act(item, 'pin', { pinned: !item.pinned }, item.pinned ? 'Unpinned.' : 'Pinned: it stays warm.');
   }
   // Sorting from To sort: keyboard focus goes on to the next item still to sort, and the toast says where it went.
-  async function chooseWhen(item, value, next) {
+  // The item's band opens and the row flashes, so you see where it went.
+  async function chooseWhen(item, value, next, bar) {
     const keyboard = document.activeElement && document.activeElement !== document.body;
+    const indexOf = (id) => current.items.findIndex((i) => i.id === id);
+    bar.inert = true; // one choice per tap: a double tap doesn't send twice
     try {
       const { item: changed } = await api('POST', `api/items/${encodeURIComponent(item.id)}/priority`, { priority: value || null });
       const said = (WHEN.find(([v]) => v === value) || [])[1];
       toast(`${said}: now in ${BAND_NAME[changed.band] || 'your stash'}.`);
-      if (keyboard && next) focusAfter = { id: next.id, index: -1 };
+      bandOpen[changed.band] = true;
+      flashId = changed.id;
+      if (keyboard) focusAfter = next ? { id: next.id, index: indexOf(next.id) } : { id: item.id, index: indexOf(item.id) };
       await load();
     } catch (error) {
+      bar.inert = false;
       toast(error.message);
     }
   }
@@ -331,7 +337,7 @@
     const sheet = $('itemSheet');
     sheet.className = `sheet b-${item.band}`;
     $('itemTitle').textContent = heading(item);
-    $('itemReason').textContent = item.reason || '';
+    $('itemReason').textContent = item.whenChosen ? item.reason || '' : `To sort — stashed ${ago(item.capturedAt)}`;
     $('itemOpen').hidden = !isLink(item);
     if (isLink(item)) $('itemOpen').href = item.url;
     $('itemPin').textContent = item.pinned ? 'Unpin' : 'Pin';
