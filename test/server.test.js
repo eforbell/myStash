@@ -395,6 +395,10 @@ test('the Shortcut sends no key: the same share within 10 minutes is one capture
     assert.equal(item.reshares, 1, 'later, the same link again is a reshare');
     await share({ text: 'a note', priority: 'No rush' });
     assert.equal(store.read('local').items[1].priority, null, '"No rush" is no priority');
+    // From the phone, "No rush" means sort it later: the note waits in To sort.
+    const listed = (await call('GET', '/api/items')).json.items;
+    assert.equal(listed.find((i) => i.kind === 'note').whenChosen, false);
+    assert.equal(listed.find((i) => i.kind === 'link').whenChosen, true, '"This week" was a choice');
   });
 });
 

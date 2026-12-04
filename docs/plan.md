@@ -313,7 +313,11 @@ removed.
 
 1. **You.** A category or priority set at share time, or changed later, always wins and is never overwritten.
    Clearing a priority on purpose is recorded as `prioritySource: you` with no value, so a late model answer
-   can't fill it back in.
+   can't fill it back in. "On purpose" means in the app: choosing **No rush** on the page or in the ⋯ sheet.
+   **No rush** in the Shortcut's menu is the quick "sort it later" answer (Eric, 2026-12-04). It saves no priority
+   and leaves `prioritySource: none`, so the item waits in **To sort** at the top of the Heat list until you say
+   when there in one tap (Today, This week, Someday, No rush). The menu word may become "Sort later" the next time
+   the Shortcut is regenerated.
 2. **Learned site rules.** When you recategorize an item, MyStash learns `site → category` for that member, and
    applies it at once when the same site comes again (trusted after one correction, like familyPulse's learned
    rules). Some sites are too broad to learn from (x.com, youtube.com, medium.com, substack.com, reddit.com, news
