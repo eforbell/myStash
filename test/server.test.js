@@ -575,6 +575,8 @@ test('categories: list with the items, sort an item (teaching its site), add, ed
     assert.equal((await post(`/api/categories/${gifts.id}/edit`, { name: 'Presents', hidden: true })).json.category.name, 'Presents');
     assert.equal((await post('/api/categories/unsorted/edit', { name: 'x' })).status, 404);
     assert.equal((await call('POST', '/api/categories', { 'content-type': 'application/json' }, '[1]')).status, 400);
+    assert.equal((await call('POST', `/api/categories/${gifts.id}/edit`, { 'content-type': 'application/json' }, 'null')).status, 400);
+    assert.equal((await post('/api/categories', { name: 'Big', description: 'x'.repeat(3000) })).status, 413);
 
     const merged = (await post('/api/categories/shopping/merge', { into: gifts.id })).json;
     assert.equal(merged.moved, 2);

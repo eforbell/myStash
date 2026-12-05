@@ -137,3 +137,23 @@ test('merge moves items (the Locker too) and rules, then removes the category; i
   assert.deepEqual([a.category, a.categorySource], ['unsorted', 'none'], 'unsorted again, free to be sorted');
   assert.equal(add(s, 'https://a.example/3').category, 'unsorted', 'its rules went with it');
 });
+
+test('review fixes: malformed saved rules and categories are skipped; Restore and reshare sort alike; URL credentials go', () => {
+  const s = fresh();
+  s.settings.siteRules = [null, { site: 7 }, 'x', { site: 'example.com', category: 'money' }];
+  s.settings.categories = [null, { id: '__proto__', name: 'x', description: '' }, { id: 'money', name: 'Money', description: '' }];
+  assert.deepEqual(categories.list(s).map((c) => c.id), ['money']);
+  assert.equal(add(s, 'https://example.com/a').category, 'money', 'capture still works, using the good rule');
+  categories.add(s, { name: 'Extra' });
+  assert.equal(s.settings.categories.length, 2, 'the first edit writes back only the good ones');
+
+  const t = fresh();
+  const away = add(t, 'https://example.org/away');
+  items.jettison(t, away.id, 'overboard', { now: T0 });
+  items.setCategory(t, add(t, 'https://example.org/b').id, 'learn');
+  items.restore(t, away.id, { now: T0 + 1000 });
+  assert.deepEqual([away.category, away.categorySource], ['learn', 'rule'], 'Restore sorts it like a reshare would');
+
+  assert.equal(categories.add(fresh(), { name: 'Help', description: 'see https://user:pw@example.com/a?b=c' }).description, 'see https://example.com/a');
+  assert.throws(() => categories.add(s, { name: 'extra' }), /called "Extra"/, 'the clash names the existing category');
+});

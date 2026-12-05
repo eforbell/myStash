@@ -300,11 +300,12 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       req.resume();
       throw new HttpError(415, 'bad_type', 'Send JSON.');
     }
+    const text = (await readBody(req, limit)).toString('utf8');   // too large is its own error, not bad JSON
     let body;
-    try { body = JSON.parse((await readBody(req, limit)).toString('utf8') || '{}') || {}; } catch {
+    try { body = JSON.parse(text || '{}'); } catch {
       throw new HttpError(400, 'bad_json', 'That is not valid JSON.');
     }
-    if (typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_json', 'Send a JSON object.');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_json', 'Send a JSON object.');
     return body;
   }
 
