@@ -9,6 +9,7 @@ const http = require('http');
 const path = require('path');
 
 const { capture, CaptureError, monthOf } = require('./lib/capture');
+const categories = require('./lib/categories');
 const { heatOf } = require('./lib/heat');
 const items = require('./lib/items');
 const { createPublisher } = require('./lib/publish');
@@ -110,7 +111,7 @@ async function readCapture(req, { formsAllowed = true } = {}) {
 function errorResponse(res, error) {
   if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
   if (error instanceof CaptureError) return sendJson(res, 400, { error: error.message, code: error.code, message: `Not stashed: ${error.message}.` });
-  if (error instanceof items.ItemError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
+  if (error instanceof items.ItemError || error instanceof categories.CategoryError) return sendJson(res, error.status, { error: error.message, code: error.code, message: error.message });
   // Store failures, and raw filesystem errors (EACCES, EIO, ENOSPC…) from reading a stash.
   if (error && (['unavailable', 'uncertain', 'write_failed', 'corrupt'].includes(error.code) || /^E[A-Z]+$/.test(String(error.code || '')))) {
     const text = "Your stash can't be saved right now. Try again in a minute.";
@@ -140,7 +141,7 @@ function publicItem(item, at) {
   const fields = {
     id: item.id, kind: item.kind, url: item.url, sharedText: item.sharedText, title: item.title,
     description: item.description || null, site: item.site || null,
-    category: item.category, priority: item.priority, capturedAt: item.capturedAt, reshares: item.reshares,
+    category: item.category, categorySource: item.categorySource || 'none', priority: item.priority, capturedAt: item.capturedAt, reshares: item.reshares,
     pinned: Boolean(item.pinned),
     // Whether you have said when (today, this week, someday or no rush). Items you haven't wait in "To sort".
     whenChosen: item.prioritySource === 'you' || item.prioritySource === 'accepted',
@@ -149,7 +150,8 @@ function publicItem(item, at) {
   return { ...fields, ...heatOf(item, at) };
 }
 
-const ITEM_ACTION = /^\/api\/items\/([A-Za-z0-9_-]{6,32})\/(jettison|restore|pin|priority)$/;
+const ITEM_ACTION = /^\/api\/items\/([A-Za-z0-9_-]{6,32})\/(jettison|restore|pin|priority|category)$/;
+const CATEGORY_ACTION = /^\/api\/categories\/([a-z0-9_]{1,24})\/(edit|merge)$/;
 
 // createApp({ store, suite, publicUrl, now }) → { init, handle }. init() loads every member and indexes their
 // tokens; handle(req, res) is the request handler.
@@ -287,21 +289,35 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       locker,
       lockerTotal: inLocker.length,
       month: { added: month.added || 0, done: month.done || 0, overboard: month.overboard || 0 },
+      categories: categories.list(state),
       token: state.token ? { issuedAt: state.token.issuedAt } : null,
     });
   }
 
-  // POST /api/items/:id/(jettison|restore|pin|priority), JSON. Answers with the item as the page shows it.
-  async function itemAction(req, res, memberId, id, action) {
+  // A small JSON body from the page.
+  async function readJson(req, limit = 1024) {
     if (!JSON_TYPE.test(String(req.headers['content-type'] || '').toLowerCase())) {
       req.resume();
       throw new HttpError(415, 'bad_type', 'Send JSON.');
     }
+    const text = (await readBody(req, limit)).toString('utf8');   // too large is its own error, not bad JSON
     let body;
-    try { body = JSON.parse((await readBody(req, 1024)).toString('utf8') || '{}') || {}; } catch {
+    try { body = JSON.parse(text || '{}'); } catch {
       throw new HttpError(400, 'bad_json', 'That is not valid JSON.');
     }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_json', 'Send a JSON object.');
+    return body;
+  }
+
+  // POST /api/items/:id/(jettison|restore|pin|priority|category), JSON. Answers with the item as the page shows it;
+  // a category also says which site it taught and how many other items it sorted.
+  async function itemAction(req, res, memberId, id, action) {
+    const body = await readJson(req);
     const at = now();
+    if (action === 'category') {
+      const done = await store.change(memberId, (draft) => items.setCategory(draft, id, body.category, { now: at }));
+      return sendJson(res, 200, { item: publicItem(done.item, at), site: done.site, alsoSorted: done.alsoSorted });
+    }
     const item = await store.change(memberId, (draft) => {
       if (action === 'jettison') return items.jettison(draft, id, body.how, { now: at, timeZone });
       if (action === 'restore') return items.restore(draft, id, { now: at, timeZone });
@@ -310,6 +326,20 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
       return items.setPriority(draft, id, body.priority, { now: at });
     });
     sendJson(res, 200, { item: publicItem(item, at) });
+  }
+
+  // POST /api/categories (add), POST /api/categories/:id/edit (rename, reword, hide), …/merge ({into}: move its
+  // items and rules, then remove it; into "unsorted" removes it outright). Each answers with the whole list.
+  async function categoryAction(req, res, memberId, id, action) {
+    const body = await readJson(req, 2048);
+    let result = {};
+    const state = await store.change(memberId, (draft) => {
+      if (!id) result = { category: categories.add(draft, body) };
+      else if (action === 'edit') result = { category: categories.edit(draft, id, body) };
+      else result = categories.merge(draft, id, body.into);
+      return draft;
+    });
+    sendJson(res, id ? 200 : 201, { ...result, categories: categories.list(state) });
   }
 
   async function route(req, res) {
@@ -329,6 +359,9 @@ function createApp({ store, suite, publicUrl = '/', timeZone = 'UTC', now = () =
     const action = req.method === 'POST' ? ITEM_ACTION.exec(pathname) : null;
     if (action) return itemAction(req, res, who.memberId, action[1], action[2]);
     if (req.method === 'POST' && pathname === '/api/items') return addItem(req, res, who.memberId);
+    if (req.method === 'POST' && pathname === '/api/categories') return categoryAction(req, res, who.memberId, null, 'add');
+    const categoryMatch = req.method === 'POST' ? CATEGORY_ACTION.exec(pathname) : null;
+    if (categoryMatch) return categoryAction(req, res, who.memberId, categoryMatch[1], categoryMatch[2]);
     if (req.method === 'POST' && pathname === '/api/token') return replaceToken(req, res, who.memberId);
     return sendJson(res, 404, { error: 'Not found.', code: 'not_found' });
   }
