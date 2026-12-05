@@ -427,8 +427,13 @@
     if (id === (item.category || 'unsorted') && item.categorySource === 'you') { $('itemSheet').close(); return; }
     sorting = true;
     try {
-      const { site, alsoSorted } = await api('POST', `api/items/${encodeURIComponent(item.id)}/category`, { category: id });
-      $('itemSheet').close();
+      const { item: changed, site, alsoSorted } = await api('POST', `api/items/${encodeURIComponent(item.id)}/category`, { category: id });
+      // Only this item's sheet: one opened for another item meanwhile stays open.
+      if (sheetItem === item) $('itemSheet').close();
+      // Shown at once from the answer, so a failed refresh can't leave the old category on screen.
+      current = { ...current, items: current.items.map((i) => (i.id === changed.id ? changed : i)) };
+      flashId = item.id;
+      render();
       flashId = item.id;
       if (id === 'unsorted') toast(site ? `Back in Unsorted. ${site} won't be sorted for you.` : 'Back in Unsorted.');
       else if (alsoSorted) toast(`Sorted into ${categoryName(id)}, with ${alsoSorted} more from ${site}.`);
@@ -528,11 +533,13 @@
     disarm();
     setCatBusy(true);
     try {
-      const { category } = target
+      const { category, categories: list } = target
         ? await api('POST', `api/categories/${encodeURIComponent(target.id)}/edit`, body)
         : await api('POST', 'api/categories', body);
       setCatBusy(false);
       $('catSheet').close();
+      current = { ...current, categories: list };
+      render();
       toast(target ? 'Saved.' : `Added ${category.name}.`);
       await load();
       focusCategory(category.id);
@@ -556,9 +563,11 @@
     disarm();
     setCatBusy(true);
     try {
-      const { moved } = await api('POST', `api/categories/${encodeURIComponent(target.id)}/merge`, { into });
+      const { moved, categories: list } = await api('POST', `api/categories/${encodeURIComponent(target.id)}/merge`, { into });
       setCatBusy(false);
       $('catSheet').close();
+      current = { ...current, categories: list, items: current.items.map((i) => (i.category === target.id ? { ...i, category: into } : i)) };
+      render();
       toast(into === 'unsorted' ? `Removed ${target.name}.${moved ? ` ${moved} back in Unsorted.` : ''}` : `Merged into ${categoryName(into)}: ${moved} moved.`);
       await load();
       focusCategory(into === 'unsorted' ? null : into);

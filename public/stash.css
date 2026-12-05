@@ -198,3 +198,9 @@ textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(-
 .merge { display: grid; gap: 8px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
 .merge .action { justify-self: start; padding: 0 14px; }
 .merge .locker-note { margin: 0; }
+/* Long names (up to 40 characters, maybe without a space) wrap or shorten instead of widening the page. */
+.sheet-card > *, #catList > li, .catrow, .merge > * { min-width: 0; }
+#catInto { max-width: 100%; }
+#itemCats button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.filter { max-width: 70vw; overflow: hidden; text-overflow: ellipsis; }
