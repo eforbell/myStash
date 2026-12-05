@@ -236,9 +236,15 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'filter';
+      b.dataset.filter = id || '';
       b.setAttribute('aria-pressed', String(filter === id));
       b.textContent = count === undefined ? label : `${label} · ${count}`;
-      b.addEventListener('click', () => { filter = filter === id || id === null ? null : id; render(); });
+      b.addEventListener('click', () => {
+        filter = filter === id || id === null ? null : id;
+        render();
+        const again = document.querySelector(`.filter[data-filter="${CSS.escape(id || '')}"]`);
+        if (again) again.focus();
+      });
       return b;
     };
     bar.replaceChildren(button(null, 'All'), ...choices.map(([id, label]) => button(id, label, counts.get(id))));
@@ -247,6 +253,8 @@
 
   function render() {
     const { locker, month } = current;
+    // Something you just added, restored or sorted is never hidden by the filter.
+    if (filter && flashId && current.items.some((i) => i.id === flashId && (i.category || 'unsorted') !== filter)) filter = null;
     renderFilters(current.items);
     const items = filter ? current.items.filter((i) => (i.category || 'unsorted') === filter) : current.items;
     renderCategories();
@@ -405,25 +413,38 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = name;
-      b.setAttribute('aria-pressed', String(id === own && (id !== 'unsorted' || item.categorySource === 'you')));
+      // Yours is pressed; one a rule or the model chose is marked, and tapping it makes it yours.
+      b.setAttribute('aria-pressed', String(id === own && item.categorySource === 'you'));
+      if (id === own && item.categorySource !== 'you' && id !== 'unsorted') b.classList.add('auto');
       b.addEventListener('click', () => chooseCategory(item, id));
       return b;
     }));
   }
   // Sorting by hand. The toast says what MyStash learned from it.
+  let sorting = false;   // one sort at a time: a double tap sends one request
   async function chooseCategory(item, id) {
-    if (id === (item.category || 'unsorted') && (id !== 'unsorted' || item.categorySource === 'you')) { $('itemSheet').close(); return; }
+    if (sorting) return;
+    if (id === (item.category || 'unsorted') && item.categorySource === 'you') { $('itemSheet').close(); return; }
+    sorting = true;
     try {
       const { site, alsoSorted } = await api('POST', `api/items/${encodeURIComponent(item.id)}/category`, { category: id });
       $('itemSheet').close();
+      flashId = item.id;
       if (id === 'unsorted') toast(site ? `Back in Unsorted. ${site} won't be sorted for you.` : 'Back in Unsorted.');
       else if (alsoSorted) toast(`Sorted into ${categoryName(id)}, with ${alsoSorted} more from ${site}.`);
       else if (site) toast(`Sorted into ${categoryName(id)}. ${site} goes there from now on.`);
       else toast(`Sorted into ${categoryName(id)}.`);
       await load();
+      // The sheet's close event (dispatched later) already refocused the old ⋯, which the reload replaced.
+      if (document.activeElement === document.body) {
+        const again = document.querySelector(`.more[data-id="${CSS.escape(item.id)}"]`);
+        if (again) again.focus();
+      }
     } catch (error) {
       $('itemError').textContent = error.message;
       $('itemError').hidden = false;
+    } finally {
+      sorting = false;
     }
   }
 
@@ -438,6 +459,7 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'catrow';
+      b.dataset.id = c.id;
       const name = document.createElement('span');
       name.className = 'catname';
       name.textContent = c.name;
@@ -452,7 +474,26 @@
     $('catAdd').disabled = cats.length >= 30;
   }
   let editing = null;   // the category being edited, or null when adding
+  let catBusy = false;  // a save or merge is on its way: the sheet stays open and its buttons wait
+  let mergeArmed = false;
+  let mergeTimer = null;
+  // Merging takes a second tap within 4 s, on the same category; anything else disarms it.
+  function disarm() {
+    clearTimeout(mergeTimer);
+    mergeArmed = false;
+    $('catMerge').textContent = 'Merge and remove';
+  }
+  function setCatBusy(busy) {
+    catBusy = busy;
+    for (const id of ['catSave', 'catMerge', 'catCancel']) $(id).disabled = busy;
+  }
+  // After the list re-renders, focus goes back to the category's row (or to Add if it's gone).
+  function focusCategory(id) {
+    const row = id && document.querySelector(`.catrow[data-id="${CSS.escape(id)}"]`);
+    (row || $('catAdd')).focus();
+  }
   function openCategory(category) {
+    disarm();
     editing = category;
     $('catTitle').textContent = category ? 'Edit category' : 'New category';
     $('catName').value = category ? category.name : '';
@@ -473,46 +514,58 @@
   }
   const catError = (text) => { $('catError').textContent = text; $('catError').hidden = !text; };
   $('catAdd').addEventListener('click', () => openCategory(null));
-  $('catCancel').addEventListener('click', () => $('catSheet').close());
-  $('catSheet').addEventListener('click', (e) => { if (e.target === $('catSheet')) $('catSheet').close(); });
+  $('catCancel').addEventListener('click', () => { if (!catBusy) $('catSheet').close(); });
+  $('catSheet').addEventListener('click', (e) => { if (e.target === $('catSheet') && !catBusy) $('catSheet').close(); });
+  $('catSheet').addEventListener('cancel', (e) => { if (catBusy) e.preventDefault(); });
+  $('catSheet').addEventListener('close', disarm);
+  $('catInto').addEventListener('change', disarm);
   $('catForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (catBusy) return;
+    const target = editing;   // fixed for this request, whatever the sheet does meanwhile
     const body = { name: $('catName').value, description: $('catDesc').value };
-    if (editing) body.hidden = $('catHidden').checked;
-    $('catSave').disabled = true;
+    if (target) body.hidden = $('catHidden').checked;
+    disarm();
+    setCatBusy(true);
     try {
-      if (editing) await api('POST', `api/categories/${encodeURIComponent(editing.id)}/edit`, body);
-      else await api('POST', 'api/categories', body);
+      const { category } = target
+        ? await api('POST', `api/categories/${encodeURIComponent(target.id)}/edit`, body)
+        : await api('POST', 'api/categories', body);
+      setCatBusy(false);
       $('catSheet').close();
-      toast(editing ? 'Saved.' : `Added ${body.name.trim()}.`);
+      toast(target ? 'Saved.' : `Added ${category.name}.`);
       await load();
+      focusCategory(category.id);
     } catch (error) {
       catError(error.message);
     } finally {
-      $('catSave').disabled = false;
+      setCatBusy(false);
     }
   });
-  // Merging takes a second tap: it moves items and can't be undone from here.
-  let mergeArmed = false;
   $('catMerge').addEventListener('click', async () => {
-    if (!editing) return;
+    if (!editing || catBusy) return;
     if (!mergeArmed) {
       mergeArmed = true;
       $('catMerge').textContent = 'Tap again to merge';
-      setTimeout(() => { mergeArmed = false; $('catMerge').textContent = 'Merge and remove'; }, 4000);
+      clearTimeout(mergeTimer);
+      mergeTimer = setTimeout(disarm, 4000);
       return;
     }
-    mergeArmed = false;
-    $('catMerge').textContent = 'Merge and remove';
+    const target = editing;
     const into = $('catInto').value;
+    disarm();
+    setCatBusy(true);
     try {
-      const { moved } = await api('POST', `api/categories/${encodeURIComponent(editing.id)}/merge`, { into });
+      const { moved } = await api('POST', `api/categories/${encodeURIComponent(target.id)}/merge`, { into });
+      setCatBusy(false);
       $('catSheet').close();
-      if (filter === editing.id) filter = null;
-      toast(into === 'unsorted' ? `Removed ${editing.name}.${moved ? ` ${moved} back in Unsorted.` : ''}` : `Merged into ${categoryName(into)}: ${moved} moved.`);
+      toast(into === 'unsorted' ? `Removed ${target.name}.${moved ? ` ${moved} back in Unsorted.` : ''}` : `Merged into ${categoryName(into)}: ${moved} moved.`);
       await load();
+      focusCategory(into === 'unsorted' ? null : into);
     } catch (error) {
       catError(error.message);
+    } finally {
+      setCatBusy(false);
     }
   });
   $('itemClose').addEventListener('click', () => $('itemSheet').close());
@@ -600,6 +653,7 @@
       const looksLikeUrl = /^https?:\/\/\S+$/i.test(text);
       const result = await api('POST', 'api/items', looksLikeUrl ? { url: text, priority } : { text, priority }, { 'idempotency-key': addKey });
       closeSheet();
+      flashId = result.itemId || null;
       banner(result.outcome === 'added' ? 'Stashed.' : result.outcome === 'restored' ? 'Back in your stash.' : 'You stashed this again.', true);
       await load();
     } catch (error) {
