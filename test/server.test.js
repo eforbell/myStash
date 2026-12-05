@@ -79,7 +79,7 @@ test('local mode: issue a token, stash by token, and list it', async (t) => {
 
     const list = await call('GET', '/api/items');
     assert.equal(list.json.items.length, 1);
-    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['band', 'capturedAt', 'category', 'description', 'heat', 'id', 'kind', 'pinned', 'priority', 'reason', 'reshares', 'sharedText', 'site', 'title', 'url']);
+    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['band', 'capturedAt', 'category', 'description', 'heat', 'id', 'kind', 'pinned', 'priority', 'reason', 'reshares', 'sharedText', 'site', 'title', 'url', 'whenChosen']);
     assert.equal(list.json.items[0].url, 'https://example.com/a?utm_source=x');
     assert.equal(list.json.items[0].priority, 'week');
     assert.ok(list.json.token.issuedAt);
@@ -395,6 +395,10 @@ test('the Shortcut sends no key: the same share within 10 minutes is one capture
     assert.equal(item.reshares, 1, 'later, the same link again is a reshare');
     await share({ text: 'a note', priority: 'No rush' });
     assert.equal(store.read('local').items[1].priority, null, '"No rush" is no priority');
+    // From the phone, "No rush" means sort it later: the note waits in To sort.
+    const listed = (await call('GET', '/api/items')).json.items;
+    assert.equal(listed.find((i) => i.kind === 'note').whenChosen, false);
+    assert.equal(listed.find((i) => i.kind === 'link').whenChosen, true, '"This week" was a choice');
   });
 });
 
@@ -458,9 +462,15 @@ test('items come hottest first with a reason; jettison, restore, pin and priorit
     assert.equal(list.items[1].band, 'cool');
     assert.match(list.items[1].reason, /no rush, stashed just now/);
     assert.deepEqual(list.month, { added: 3, done: 0, overboard: 0 });
+    assert.deepEqual(list.items.map((i) => i.whenChosen), [true, false, true], 'the note waits in To sort');
 
     const act = (id, action, body) => call('POST', `/api/items/${id}/${action}`, { 'content-type': 'application/json' }, json(body));
     const [today, note, someday] = list.items;
+    // Choosing "No rush" sorts it without changing its heat.
+    const rushless = (await act(note.id, 'priority', { priority: null })).json.item;
+    assert.equal(rushless.whenChosen, true);
+    assert.equal(rushless.priority, null);
+    assert.equal(rushless.heat, list.items[1].heat);
     assert.equal((await act(today.id, 'jettison', { how: 'done' })).json.item.how, 'done');
     await act(note.id, 'jettison', { how: 'overboard' });
     list = (await call('GET', '/api/items')).json;
