@@ -157,3 +157,31 @@ test('review fixes: malformed saved rules and categories are skipped; Restore an
   assert.equal(categories.add(fresh(), { name: 'Help', description: 'see https://user:pw@example.com/a?b=c' }).description, 'see https://example.com/a');
   assert.throws(() => categories.add(s, { name: 'extra' }), /called "Extra"/, 'the clash names the existing category');
 });
+
+test('review fixes: re-choosing teaches nothing; app shares and shorteners are broad; counts only what moved; host forms agree', () => {
+  const s = fresh();
+  const a = add(s, 'https://ex.example/a');
+  const b = add(s, 'https://ex.example/b');
+  const d = add(s, 'https://ex.example/d');
+  items.setCategory(s, a.id, 'read');
+  items.setCategory(s, b.id, 'money');
+  assert.equal(d.category, 'money');
+  assert.deepEqual(items.setCategory(s, a.id, 'read'), { item: a, site: null, alsoSorted: 0 });
+  assert.equal(d.category, 'money', 'the newer rule stands');
+
+  for (const host of ['open.substack.com', 'link.medium.com', 'tinyurl.com', 'amzn.to', 'share.google']) assert.equal(categories.isBroad(host), true, host);
+  assert.equal(categories.isBroad('someone.substack.com'), false);
+
+  const t = fresh();
+  const m = add(t, 'https://shop.example/m');
+  m.category = 'shopping'; m.categorySource = 'model';
+  add(t, 'https://shop.example/n');
+  assert.equal(items.setCategory(t, add(t, 'https://shop.example/o').id, 'shopping').alsoSorted, 1, 'only n moved; m was already there');
+  assert.equal(m.categorySource, 'rule');
+
+  const site = (url) => categories.siteOf({ kind: 'link', url });
+  assert.equal(site('https://www.m.example.com/a'), 'example.com');
+  assert.equal(site('https://m.example.com/a'), 'example.com');
+  assert.equal(site('https://www.example/a'), null);
+  assert.equal(site('https://192.0.2.7/a'), '192.0.2.7');
+});
