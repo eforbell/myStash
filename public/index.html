@@ -19,6 +19,7 @@
   <p class="month" id="month"></p>
 
   <section class="list" aria-label="Your stash">
+    <nav class="filters" id="filters" aria-label="Show one category" hidden></nav>
     <div id="bands"></div>
     <p class="empty" id="empty" hidden>Nothing stashed yet. Share something from your iPhone, or tap <strong>+</strong>.</p>
     <p class="hint" id="hint" hidden>Tap to open. Swipe left for Done or Overboard, right to pin, or tap ⋯ for everything, including when.</p>
@@ -28,6 +29,13 @@
     <summary id="lockerTitle">Locker</summary>
     <p class="locker-note">Jettisoned items wait here 30 days, then they're gone.</p>
     <ul id="locker" role="list"></ul>
+  </details>
+
+  <details class="cats-box" id="catsBox">
+    <summary id="catsTitle">Categories</summary>
+    <p class="locker-note">Sort an item from its ⋯. MyStash learns the site, so the next link from it sorts itself.</p>
+    <ul id="catList" role="list"></ul>
+    <button type="button" class="secondary" id="catAdd">Add a category</button>
   </details>
 
   <details class="setup" id="setupBox">
@@ -84,7 +92,33 @@
       <label><input type="radio" name="itemPrio" value="someday"><span>Someday</span></label>
       <label><input type="radio" name="itemPrio" value=""><span>No rush</span></label>
     </fieldset>
+    <div class="catpick" role="group" aria-labelledby="itemCatsLabel">
+      <p class="pick-label" id="itemCatsLabel">Category</p>
+      <div id="itemCats"></div>
+    </div>
   </div>
+</dialog>
+
+<dialog class="sheet" id="catSheet" aria-labelledby="catTitle">
+  <form class="sheet-card" id="catForm">
+    <div class="sheet-bar">
+      <button type="button" class="link" id="catCancel">Cancel</button>
+      <h2 id="catTitle">Category</h2>
+      <button type="submit" class="primary" id="catSave">Save</button>
+    </div>
+    <p class="sheet-error" id="catError" role="alert" hidden></p>
+    <label class="field" for="catName">Name</label>
+    <input class="text" id="catName" maxlength="40" required autocomplete="off">
+    <label class="field" for="catDesc">What goes here</label>
+    <textarea id="catDesc" rows="2" maxlength="200" placeholder="One line, e.g. Recipes and restaurants"></textarea>
+    <label class="check" id="catHiddenRow"><input type="checkbox" id="catHidden"> Hide it: not offered when sorting, and rules stop using it</label>
+    <div class="merge" id="catMergeBox">
+      <label class="field" for="catInto">Merge into</label>
+      <select id="catInto"></select>
+      <p class="locker-note" id="catMergeNote"></p>
+      <button type="button" class="action over" id="catMerge">Merge and remove</button>
+    </div>
+  </form>
 </dialog>
 
 <div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button type="button" id="toastUndo" hidden>Undo</button></div>
