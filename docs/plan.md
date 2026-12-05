@@ -482,8 +482,8 @@ The effective priority is the one you set or accepted, otherwise **someday**. It
 | Priority | `H` | `b` |
 |---|---|---|
 | today | 1 day | 0.70 |
-| week | 7 days | 0.40 |
-| someday | 30 days | 0.20 |
+| week | 7 days | 0.50 |
+| someday | 30 days | 0.45 |
 
 Let `t` be the time since `heatEpoch`, and `h0 = epochHeat` (the heat the clock restarted at, normally `b`):
 
@@ -498,7 +498,7 @@ So a today item that has been ignored for a week is ice cold. A someday item coo
 | Event | New `heatEpoch` | New `epochHeat` |
 |---|---|---|
 | Capture | now | `b` |
-| Backlog import | the message's original date | `b` (someday), so old items arrive already cool |
+| Backlog import | the message's original date | `b` (someday). Their age cools them: items older than about 95 days arrive already Cooling |
 | Reshare of an active item | now | `max(curve heat, b)` |
 | Any change of the effective priority: set, accept, or clear (which falls back to someday) | now | `max(curve heat, new b)` |
 | Restore from the Locker, including by resharing a Locker item | now | `b` |
@@ -1047,11 +1047,11 @@ are settled by the plan's recommendations. Any of them can be revisited, and non
 ## Still to learn (not blocking)
 
 - **Local model host** for spike S2: the machine Home Source's MagicIndex uses, or another.
-- **Someday's curve, which the mock-up shows:**
-  - a just-stashed someday item starts in Cooling (heat 0.2), not Warm;
-  - an untouched someday item turns Hot 30–60 days after it was stashed.
-  The first may read as "already stale". The second is the intended "you said someday, it's been a month"
-  nudge. Both are constants, tuned on the backlog import before slice 7 ships.
+- **Someday's curve.** Settled for now on 2026-12-04, after real use showed every No-rush item in Cooling: week
+  starts at 0.50 and someday at 0.45, so a fresh choice reads as Warm. As a result, an untouched someday item
+  turns Hot about 16 days after it was stashed (it was 21), stays Hot until about day 72 (its heat starts falling from 1 at day 60), then cools: Cooling from
+  about day 95, Adrift from about day 130. Week turns Hot after 3.5 days (it was 4.1). Still constants, to tune
+  against real use.
 
 ## Later (not in this plan)
 
