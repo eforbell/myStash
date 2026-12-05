@@ -170,3 +170,29 @@ textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(-
 .when button { flex: 1; min-height: 36px; padding: 4px 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
 .when button:hover { border-color: var(--accent); color: var(--accent); }
 .when button:active { background: var(--accent-soft); }
+
+/* Categories: the filter chips over the list, the chip on a row, the sheet's picker, and the Categories box. */
+/* Grid children may shrink below their content, so the chips scroll inside the row instead of widening the page. */
+.app > * { min-width: 0; }
+.filters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
+.filters::-webkit-scrollbar { display: none; }
+.filter { flex: none; min-height: 34px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
+.filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.chip.cat { background: var(--surface2); color: var(--text); }
+.pick-label { margin: 0 0 6px; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); font-weight: 700; }
+#itemCats { display: flex; flex-wrap: wrap; gap: 6px; max-height: 30vh; overflow-y: auto; }
+#itemCats button { min-height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-size: 0.875rem; font-weight: 600; }
+#itemCats button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.cats-box { border-top: 1px solid var(--border-subtle); padding-top: 4px; }
+.cats-box > summary { cursor: pointer; color: var(--muted); font-size: 0.875rem; padding: 8px 2px; }
+#catList { list-style: none; margin: 0 0 10px; padding: 0; display: grid; }
+.catrow { display: flex; width: 100%; justify-content: space-between; gap: 10px; min-height: 40px; align-items: center; border: 0; border-bottom: 1px solid var(--border-subtle); background: none; padding: 6px 2px; text-align: left; }
+.catname { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catinfo { color: var(--dim); font-size: 0.8125rem; flex: none; }
+.field { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); font-weight: 700; margin-bottom: -6px; }
+.text, #catInto { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); font-size: 16px; }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: 0.875rem; color: var(--muted); }
+.check input { margin-top: 3px; }
+.merge { display: grid; gap: 8px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.merge .action { justify-self: start; padding: 0 14px; }
+.merge .locker-note { margin: 0; }

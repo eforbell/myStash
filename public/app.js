@@ -80,7 +80,10 @@
   const WHEN = [['today', 'Today'], ['week', 'This week'], ['someday', 'Someday'], ['', 'No rush']];
   // Items whose "when" is being saved. Kept across renders, so a refresh can't let a second choice race the first.
   const pendingWhen = new Set();
-  let current = { items: [], locker: [] };
+  let current = { items: [], locker: [], categories: [] };
+  // The category filter: null for everything, else a category id ('unsorted' included).
+  let filter = null;
+  const categoryName = (id) => (current.categories || []).find((c) => c.id === id)?.name || 'Unsorted';
   let flashId = null;
 
   const isLink = (item) => item.kind === 'link' && /^https?:\/\//i.test(item.url || '');
@@ -129,6 +132,7 @@
     // Until you say when, the heat's "no rush" would put words in your mouth: say when it came instead.
     reason.textContent = `${where} · ${item.whenChosen ? why(item) : `stashed ${ago(item.capturedAt)}`}`;
     meta.append(reason);
+    if (item.category && item.category !== 'unsorted') meta.append(chip(categoryName(item.category), 'cat'));
     if (item.pinned) meta.append(chip('pinned', 'pin'));
     if (item.reshares) meta.append(chip(`shared ${item.reshares + 1}×`));
     main.append(meta);
@@ -218,8 +222,34 @@
     if (target) target.focus();
   }
 
+  // Category chips over the list: All, then each category that has items (Unsorted last). Tapping one filters
+  // the list; tapping it again, or All, shows everything.
+  function renderFilters(all) {
+    const counts = new Map();
+    for (const item of all) counts.set(item.category || 'unsorted', (counts.get(item.category || 'unsorted') || 0) + 1);
+    if (filter && !counts.has(filter)) filter = null;
+    const bar = $('filters');
+    const choices = [...(current.categories || []).filter((c) => counts.has(c.id)).map((c) => [c.id, c.name]),
+      ...(counts.has('unsorted') ? [['unsorted', 'Unsorted']] : [])];
+    bar.hidden = choices.length === 0 || (choices.length === 1 && choices[0][0] === 'unsorted');
+    const button = (id, label, count) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'filter';
+      b.setAttribute('aria-pressed', String(filter === id));
+      b.textContent = count === undefined ? label : `${label} · ${count}`;
+      b.addEventListener('click', () => { filter = filter === id || id === null ? null : id; render(); });
+      return b;
+    };
+    bar.replaceChildren(button(null, 'All'), ...choices.map(([id, label]) => button(id, label, counts.get(id))));
+    bar.firstChild.setAttribute('aria-pressed', String(filter === null));
+  }
+
   function render() {
-    const { items, locker, month } = current;
+    const { locker, month } = current;
+    renderFilters(current.items);
+    const items = filter ? current.items.filter((i) => (i.category || 'unsorted') === filter) : current.items;
+    renderCategories();
     // A new or restored item's band opens, so it isn't hidden in a collapsed one.
     const shown = flashId && items.find((i) => i.id === flashId);
     if (shown) bandOpen[shown.whenChosen ? shown.band : 'new'] = true;
@@ -363,9 +393,128 @@
     $('itemPin').setAttribute('aria-pressed', String(Boolean(item.pinned)));
     for (const radio of document.querySelectorAll('input[name="itemPrio"]')) radio.checked = item.whenChosen && radio.value === (item.priority || '');
     $('itemError').hidden = true;
+    sheetCategories(item);
     focusAfter = { id: item.id, index: current.items.findIndex((i) => i.id === item.id) };
     sheet.showModal();
   }
+  // The sheet's category choices: the ones not hidden, the item's own (even if hidden), and Unsorted.
+  function sheetCategories(item) {
+    const own = item.category || 'unsorted';
+    const offered = (current.categories || []).filter((c) => !c.hidden || c.id === own).map((c) => [c.id, c.name]);
+    $('itemCats').replaceChildren(...[...offered, ['unsorted', 'Unsorted']].map(([id, name]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = name;
+      b.setAttribute('aria-pressed', String(id === own && (id !== 'unsorted' || item.categorySource === 'you')));
+      b.addEventListener('click', () => chooseCategory(item, id));
+      return b;
+    }));
+  }
+  // Sorting by hand. The toast says what MyStash learned from it.
+  async function chooseCategory(item, id) {
+    if (id === (item.category || 'unsorted') && (id !== 'unsorted' || item.categorySource === 'you')) { $('itemSheet').close(); return; }
+    try {
+      const { site, alsoSorted } = await api('POST', `api/items/${encodeURIComponent(item.id)}/category`, { category: id });
+      $('itemSheet').close();
+      if (id === 'unsorted') toast(site ? `Back in Unsorted. ${site} won't be sorted for you.` : 'Back in Unsorted.');
+      else if (alsoSorted) toast(`Sorted into ${categoryName(id)}, with ${alsoSorted} more from ${site}.`);
+      else if (site) toast(`Sorted into ${categoryName(id)}. ${site} goes there from now on.`);
+      else toast(`Sorted into ${categoryName(id)}.`);
+      await load();
+    } catch (error) {
+      $('itemError').textContent = error.message;
+      $('itemError').hidden = false;
+    }
+  }
+
+  // The Categories box: the list (with how many items each has), Add, and a sheet to edit one.
+  function renderCategories() {
+    const counts = new Map();
+    for (const item of current.items) counts.set(item.category, (counts.get(item.category) || 0) + 1);
+    const cats = current.categories || [];
+    $('catsTitle').textContent = `Categories · ${cats.length}`;
+    $('catList').replaceChildren(...cats.map((c) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'catrow';
+      const name = document.createElement('span');
+      name.className = 'catname';
+      name.textContent = c.name;
+      const info = document.createElement('span');
+      info.className = 'catinfo';
+      info.textContent = [counts.get(c.id) ? `${counts.get(c.id)}` : '', c.hidden ? 'hidden' : ''].filter(Boolean).join(' · ');
+      b.append(name, info);
+      b.addEventListener('click', () => openCategory(c));
+      li.append(b);
+      return li;
+    }));
+    $('catAdd').disabled = cats.length >= 30;
+  }
+  let editing = null;   // the category being edited, or null when adding
+  function openCategory(category) {
+    editing = category;
+    $('catTitle').textContent = category ? 'Edit category' : 'New category';
+    $('catName').value = category ? category.name : '';
+    $('catDesc').value = category ? category.description : '';
+    $('catHidden').checked = Boolean(category && category.hidden);
+    $('catHiddenRow').hidden = !category;
+    $('catMergeBox').hidden = !category;
+    $('catError').hidden = true;
+    if (category) {
+      const into = $('catInto');
+      into.replaceChildren(...(current.categories || []).filter((c) => c.id !== category.id).map((c) => new Option(c.name, c.id)),
+        new Option('Nowhere: remove it (its items go back to Unsorted)', 'unsorted'));
+      const n = current.items.filter((i) => i.category === category.id).length;
+      $('catMergeNote').textContent = n ? `Its ${n} item${n === 1 ? '' : 's'} (and any in the Locker) move there, then this category is removed.` : 'This category is removed.';
+    }
+    $('catSheet').showModal();
+    $('catName').focus();
+  }
+  const catError = (text) => { $('catError').textContent = text; $('catError').hidden = !text; };
+  $('catAdd').addEventListener('click', () => openCategory(null));
+  $('catCancel').addEventListener('click', () => $('catSheet').close());
+  $('catSheet').addEventListener('click', (e) => { if (e.target === $('catSheet')) $('catSheet').close(); });
+  $('catForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { name: $('catName').value, description: $('catDesc').value };
+    if (editing) body.hidden = $('catHidden').checked;
+    $('catSave').disabled = true;
+    try {
+      if (editing) await api('POST', `api/categories/${encodeURIComponent(editing.id)}/edit`, body);
+      else await api('POST', 'api/categories', body);
+      $('catSheet').close();
+      toast(editing ? 'Saved.' : `Added ${body.name.trim()}.`);
+      await load();
+    } catch (error) {
+      catError(error.message);
+    } finally {
+      $('catSave').disabled = false;
+    }
+  });
+  // Merging takes a second tap: it moves items and can't be undone from here.
+  let mergeArmed = false;
+  $('catMerge').addEventListener('click', async () => {
+    if (!editing) return;
+    if (!mergeArmed) {
+      mergeArmed = true;
+      $('catMerge').textContent = 'Tap again to merge';
+      setTimeout(() => { mergeArmed = false; $('catMerge').textContent = 'Merge and remove'; }, 4000);
+      return;
+    }
+    mergeArmed = false;
+    $('catMerge').textContent = 'Merge and remove';
+    const into = $('catInto').value;
+    try {
+      const { moved } = await api('POST', `api/categories/${encodeURIComponent(editing.id)}/merge`, { into });
+      $('catSheet').close();
+      if (filter === editing.id) filter = null;
+      toast(into === 'unsorted' ? `Removed ${editing.name}.${moved ? ` ${moved} back in Unsorted.` : ''}` : `Merged into ${categoryName(into)}: ${moved} moved.`);
+      await load();
+    } catch (error) {
+      catError(error.message);
+    }
+  });
   $('itemClose').addEventListener('click', () => $('itemSheet').close());
   $('itemSheet').addEventListener('close', () => { if (focusAfter) restoreFocus(current.items); });
   $('itemSheet').addEventListener('click', (e) => { if (e.target === $('itemSheet')) $('itemSheet').close(); });
