@@ -79,7 +79,7 @@ test('local mode: issue a token, stash by token, and list it', async (t) => {
 
     const list = await call('GET', '/api/items');
     assert.equal(list.json.items.length, 1);
-    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['band', 'capturedAt', 'category', 'description', 'heat', 'id', 'kind', 'pinned', 'priority', 'reason', 'reshares', 'sharedText', 'site', 'title', 'url', 'whenChosen']);
+    assert.deepEqual(Object.keys(list.json.items[0]).sort(), ['band', 'capturedAt', 'category', 'categorySource', 'description', 'heat', 'id', 'kind', 'pinned', 'priority', 'reason', 'reshares', 'sharedText', 'site', 'title', 'url', 'whenChosen']);
     assert.equal(list.json.items[0].url, 'https://example.com/a?utm_source=x');
     assert.equal(list.json.items[0].priority, 'week');
     assert.ok(list.json.token.issuedAt);
@@ -548,4 +548,40 @@ test('undo across a month end takes the jettison off the month it was counted in
   assert.equal(s.items[0].state, 'stashed');
   assert.equal(s.counts['2026-12'].overboard, 0, 'a restore by resharing takes it off the count too');
   assert.equal(s.items[0].heatBefore, undefined);
+});
+
+test('categories: list with the items, sort an item (teaching its site), add, edit, merge', async (t) => {
+  await withApp(t, {}, async ({ call }) => {
+    const post = (path, body) => call('POST', path, { 'content-type': 'application/json' }, json(body));
+    await post('/api/items', { url: 'https://example-shop.com/a' });
+    await post('/api/items', { url: 'https://example-shop.com/b' });
+    let list = (await call('GET', '/api/items')).json;
+    assert.equal(list.categories.length, 13);
+    assert.deepEqual(list.items.map((i) => [i.category, i.categorySource]), [['unsorted', 'none'], ['unsorted', 'none']]);
+
+    const sorted = (await post(`/api/items/${list.items[0].id}/category`, { category: 'shopping' })).json;
+    assert.deepEqual([sorted.item.category, sorted.item.categorySource, sorted.site, sorted.alsoSorted], ['shopping', 'you', 'example-shop.com', 1]);
+    list = (await call('GET', '/api/items')).json;
+    assert.deepEqual(list.items.map((i) => i.category), ['shopping', 'shopping']);
+    assert.equal((await post(`/api/items/${list.items[0].id}/category`, { category: 'nope' })).json.code, 'bad_category');
+    assert.equal((await post(`/api/items/${list.items[0].id}/category`, {})).json.code, 'bad_category');
+
+    const added = await post('/api/categories', { name: 'Gifts', description: 'Ideas for presents' });
+    assert.equal(added.status, 201);
+    const gifts = added.json.category;
+    assert.match(gifts.id, /^c_[0-9a-f]{12}$/);
+    assert.equal(added.json.categories.length, 14);
+    assert.equal((await post('/api/categories', { name: 'gifts' })).status, 409);
+    assert.equal((await post(`/api/categories/${gifts.id}/edit`, { name: 'Presents', hidden: true })).json.category.name, 'Presents');
+    assert.equal((await post('/api/categories/unsorted/edit', { name: 'x' })).status, 404);
+    assert.equal((await call('POST', '/api/categories', { 'content-type': 'application/json' }, '[1]')).status, 400);
+
+    const merged = (await post('/api/categories/shopping/merge', { into: gifts.id })).json;
+    assert.equal(merged.moved, 2);
+    assert.equal(merged.categories.some((c) => c.id === 'shopping'), false);
+    list = (await call('GET', '/api/items')).json;
+    assert.deepEqual(list.items.map((i) => i.category), [gifts.id, gifts.id]);
+    assert.equal((await post('/api/categories/shopping/merge', { into: gifts.id })).status, 404);
+    assert.equal((await post(`/api/categories/${gifts.id}/merge`, { into: 'unsorted' })).json.moved, 2);
+  });
 });

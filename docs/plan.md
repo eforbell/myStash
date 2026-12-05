@@ -322,6 +322,12 @@ removed.
    applies it at once when the same site comes again (trusted after one correction, like familyPulse's learned
    rules). Some sites are too broad to learn from (x.com, youtube.com, medium.com, substack.com, reddit.com, news
    aggregators). For those the rule is never learned and the model decides every time.
+   As built (slice 10a, `lib/categories.js`): the site is the host without `www.`/`m.`; a listed broad site
+   covers its subdomains, except Medium and Substack, where a subdomain is one publication and can have a rule.
+   Learning also sorts the site's other active items that you didn't sort yourself (unsorted, or sorted by an
+   older rule or the model), and the page says how many. Choosing Unsorted for a link forgets its site's rule.
+   Rules for a hidden category sort nothing new. The list and the rules live in the member's `settings`; nothing
+   is stored until the member changes something.
 3. **The model,** for the **category only**: applied automatically when its answer passes the acceptance rule
    (below). Otherwise the item shows a suggested chip that takes one tap to accept, and sits in "Unsorted" on the
    map until then.
@@ -928,7 +934,9 @@ All routes are under `/stash/`. They are member-scoped through tailnet identity 
 | `GET /api/items/:id/download` | Any file, as an attachment |
 | `POST /api/items/:id/nag` · `DELETE …/nag` | Create or cancel the Remind Me reminder |
 | `GET /api/review` · `POST /api/review` | The Overboard review: get it, then apply it with ids and versions |
-| `GET/PUT /api/categories` | The member's category list |
+| `POST /api/items/:id/category` | `{category}`: you sort it. Answers with the item, the site it taught, and how many others followed |
+| `POST /api/categories` | Add `{name, description}`. The list itself comes with `GET /api/items` |
+| `POST /api/categories/:id/edit` · `…/merge` | Rename, reword, hide or show; merge `{into}` (into `unsorted` removes it) |
 | `GET /api/settings` · `PUT /api/settings` · `POST /api/token` | Settings, token rotation |
 
 ## Home Base
